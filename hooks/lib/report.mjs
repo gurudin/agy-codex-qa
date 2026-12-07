@@ -39,6 +39,14 @@ export function openBugs(task) {
   return Object.values(task.bugs || {}).filter(isBlocking);
 }
 
+/** Task-level bug counts (excludes Codex-withdrawn false positives and non-bug suggestions). */
+export function bugStats(task) {
+  const valid = Object.values(task.bugs || {}).filter((b) => b.status !== 'withdrawn');
+  const fixed = valid.filter((b) => b.status === 'fixed').length;
+  const remaining = valid.filter(isBlocking).length;
+  return { found: fixed + remaining, fixed, remaining };
+}
+
 function guardText(guard) {
   if (!guard) return '未执行';
   const parts = [];
@@ -90,10 +98,11 @@ export function archive(task, project, result, guard) {
   const docId = `qa-${task.taskId}`;
   const { status, statusText } = docStatus(task);
   const bugs = Object.values(task.bugs || {});
-  const open = bugs.filter(isBlocking).length;
+  const stats = bugStats(task);
+  const sugCount = (task.suggestions || []).length;
   const summary = task.status === 'error'
     ? oneLine(task.error || 'Codex 执行失败', 60)
-    : `${bugs.length} Bug（未解决 ${open}）· ${(task.suggestions || []).length} 条建议`;
+    : `发现 ${stats.found} · 修复 ${stats.fixed} · 遗留 ${stats.remaining}${sugCount ? ` · 建议 ${sugCount}` : ''}`;
 
   addProjectDoc(project.id, {
     id: docId,
@@ -166,25 +175,73 @@ ${bugs.map(bugBlock).join('\n')}
 完整报告：${url}`;
 }
 
+/** Fixed markdown feedback card matching the AGY-CODEX-QA feedback rule. */
+export function feedbackBlock(task, url = '') {
+  const { found, fixed, remaining } = bugStats(task);
+  const sugCount = (task.suggestions || []).length;
+  if (task.status === 'passed') {
+    const sugNote = sugCount ? `（另含建议 \`${sugCount}\` 条）` : '';
+    return [
+      '### AGY-CODEX-QA 反馈',
+      '',
+      `* **状态**：✅ Codex 验收通过（\`R${task.round}/${task.maxRounds}\`）`,
+      `* **结果**：Codex 发现问题 \`${found}\` 个，修复问题 \`${fixed}\` 个，遗留问题 \`${remaining}\` 个${sugNote}`,
+      `* **报告**：${url ? `[查看验收报告](${url})` : '无'}`
+    ].join('\n');
+  }
+  if (task.status === 'escalated') {
+    return [
+      '### AGY-CODEX-QA 反馈',
+      '',
+      `* **状态**：⚠️ 已达 \`${task.maxRounds}\` 轮上限熔断，等待人工裁决`,
+      `* **结果**：Codex 发现问题 \`${found}\` 个，修复问题 \`${fixed}\` 个，遗留问题 \`${remaining}\` 个`,
+      `* **报告**：${url ? `[查看争议与验收报告](${url})` : '无'}`
+    ].join('\n');
+  }
+  return [
+    '### AGY-CODEX-QA 反馈',
+    '',
+    '* **状态**：❌ Codex 未能完成审查（已放行）',
+    `* **结果**：未产出有效统计（原因：\`${oneLine(task.error || '未知错误', 120)}\`）`,
+    `* **报告**：${url ? `[查看失败记录](${url})` : '无'}`
+  ].join('\n');
+}
+
 export function escalateReason(task, bugs, disputes, url) {
   return `【Codex QA · 已达 ${task.maxRounds} 轮上限，熔断】自动修复已停止。**不要再修改任何代码。**
 
 仍未解决的问题：
 ${bugs.map(bugBlock).join('\n') || '（无）'}
 ${disputes.length ? `\n你提出过的异议：\n${disputes.map((d) => `- ${d.bugId}：${oneLine(d.reason, 300)}`).join('\n')}\n` : ''}
-请向用户简明汇报：未解决的问题、你和 Codex 的分歧点（如有）、可选的处理方案，然后停止，等待用户裁决。
+请向用户简明汇报：未解决的问题、你和 Codex 的分歧点（如有）、可选的处理方案，然后停止等待用户裁决，并在回复末尾原样附上以下反馈块：
 
-完整报告：${url}`;
+${feedbackBlock(task, url)}`;
+}
+
+export function passReason(task, url) {
+  const suggestions = task.suggestions || [];
+  if (suggestions.length) {
+    return `【Codex QA · 通过（R${task.round}/${task.maxRounds}）】0 遗留问题。Codex 提出了以下非阻断建议，**不要修改任何代码**，请简要转述给用户由其决定是否采纳，并在回复末尾原样附上以下反馈块：
+
+${suggestions.map((s) => `- ${s.id} [${s.category}] ${s.content}`).join('\n')}
+
+${feedbackBlock(task, url)}`;
+  }
+  return `【Codex QA · 通过（R${task.round}/${task.maxRounds}）】验收通过且无遗留问题。**不要修改任何代码**，请直接向用户输出以下反馈块结束本轮：
+
+${feedbackBlock(task, url)}`;
 }
 
 export function suggestionReason(task, url) {
-  return `【Codex QA · 通过（R${task.round}/${task.maxRounds}）】0 Bug。Codex 提出了以下非阻断建议，**不要修改任何代码**，请简要转述给用户，由用户决定是否采纳：
-
-${task.suggestions.map((s) => `- ${s.id} [${s.category}] ${s.content}`).join('\n')}
-
-完整报告：${url}`;
+  return passReason(task, url);
 }
 
-export function errorReason(message) {
-  return `【Codex QA · 未能执行】${oneLine(message, 300)}。本轮改动**未经过** Codex 验收。不要修改代码，请用一句话告知用户 QA 未执行及原因。`;
+export function errorReason(taskOrMessage, url = '') {
+  const task = typeof taskOrMessage === 'string'
+    ? { status: 'error', error: taskOrMessage }
+    : taskOrMessage;
+  const message = task.error || '未知错误';
+  return `【Codex QA · 未能执行】${oneLine(message, 300)}。本轮改动**未经过** Codex 验收。**不要修改任何代码**，请用一句话告知用户 QA 未执行及原因，并在回复末尾原样附上以下反馈块：
+
+${feedbackBlock(task, url)}`;
 }

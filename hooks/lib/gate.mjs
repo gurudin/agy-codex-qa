@@ -9,7 +9,7 @@ import {
 import { Progress } from './progress.mjs';
 import { buildFollowupPrompt, buildRound1Prompt } from './prompts.mjs';
 import {
-  archive, errorReason, escalateReason, fixReason, mergeBugs, openBugs, reportUrl, suggestionReason
+  archive, errorReason, escalateReason, fixReason, mergeBugs, openBugs, passReason, reportUrl
 } from './report.mjs';
 import {
   TERMINAL, inputHash, loadBaseline, loadTask, saveBaseline, saveTask
@@ -249,7 +249,7 @@ function decide({ task, project, round, result, guard, patterns, entries }) {
   const url = reportUrl(project.id, docId);
   if (task.status === 'awaiting_fix') response = cont(fixReason(task, open, url));
   else if (task.status === 'escalated') response = cont(escalateReason(task, open, task.disputes || [], url));
-  else if (task.suggestions.length) response = cont(suggestionReason(task, url));
+  else response = cont(passReason(task, url));
 
   saveTask(project.id, task.conversationId, task);
   log('stop', `round ${round} -> ${task.status}`, { task: task.taskId, open: open.length, suggestions: task.suggestions.length });
@@ -260,10 +260,11 @@ function failTask(task, project, round, message, guard) {
   task.round = round;
   task.status = 'error';
   task.error = message;
-  archive(task, project, null, guard);
+  const docId = archive(task, project, null, guard);
+  const url = reportUrl(project.id, docId);
   saveTask(project.id, task.conversationId, task);
   log('stop', `round ${round} error`, { task: task.taskId, message });
-  return cont(errorReason(message));
+  return cont(errorReason(task, url));
 }
 
 // ---------------------------------------------------------------------------

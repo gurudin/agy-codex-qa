@@ -44,7 +44,7 @@ Stop-hook flow:
 2. **Snapshot** every dirty/untracked file into git's object store.
 3. **Codex**: round 1 `codex exec` freezes the test plan, writes tests (whitelist only) and runs them; later rounds `codex exec resume <thread>` re-verify only the listed bugs plus regression. Output is forced into [`qa-result.schema.json`](hooks/schemas/qa-result.schema.json).
 4. **Boundary guard**: any Codex change outside the test whitelist is restored to the developer's version; Codex commits are undone.
-5. **Decision**: bugs in round 1 → `continue` with a bug list; bugs after `maxRounds` (default 2) → `continue` with an escalation (stop and ask the user); 0 bugs + suggestions → `continue` to relay suggestions without code changes; 0 bugs → silent allow. Codex errors fail open with a one-line notice.
+5. **Decision**: bugs in round 1 → `continue` with a bug list; bugs after `maxRounds` (default 2) → `continue` with an escalation (stop and ask the user) and the `AGY-CODEX-QA 反馈` card; 0 bugs → `continue` to output the `AGY-CODEX-QA 反馈` card (and relay non-blocking suggestions if any) without code changes. Codex errors fail open with a one-line notice and failure feedback card.
 6. **Archive** report, run timeline and suggestions to `~/.codex-qa-hub/projects/<project>/` (visible in the Aux Pane and B/S hub). Live progress is written to `~/.codex-qa-hub/active_task.json`; hook logs go to `~/.codex-qa-hub/hook.log`.
 
 Developer-agent cooperation rules ship in [`rules/AGENTS.md`](rules/AGENTS.md) (disputes use `[QA:DISPUTE B1] reason`).
