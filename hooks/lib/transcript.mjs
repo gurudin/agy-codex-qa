@@ -4,6 +4,7 @@ const ASK_TOOL_RE = /^(ask_question|ask_user|request_user_input|notify_user)$/i;
 const WAIT_MARKER_RE = /\[QA:WAIT_USER\]/i;
 const DISPUTE_RE = /\[QA:DISPUTE\s+([A-Za-z0-9_-]+)\]\s*([^\n]+)/gi;
 const QUESTION_HINT_RE = /(请确认|确认一下|你选|选哪|哪个方案|哪种|要不要|是否需要|是否要|你更倾向|你希望|可以吗|行吗|好吗|告诉我|which option|should i|would you like|do you want|please confirm|let me know)/i;
+export const HANDOFF_LINK_MARKER = 'sidecar://agy-codex-qa/codex_qa/';
 
 /** Read the agent transcript (JSONL) into an array of { line, step }. */
 export function readTranscript(path) {
@@ -68,6 +69,32 @@ export function isFinalPlannerEntry(entries) {
 
 export function lastPlannerResponse(entries) {
   return lastPlannerEntry(entries)?.step || null;
+}
+
+export function hasHandoffNotice(text) {
+  return String(text || '').includes(HANDOFF_LINK_MARKER);
+}
+
+function isPureHandoffEcho(step) {
+  const text = String(step?.content || '').trim();
+  if (!text || !hasHandoffNotice(text)) return false;
+  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l && l !== '---');
+  return lines.length <= 2 && text.length <= 260;
+}
+
+/**
+ * Return the newest substantive planner response, skipping a 1-line forced
+ * handoff echo so Codex still receives Gemini's actual summary.
+ */
+export function lastSubstantivePlannerResponse(entries) {
+  const list = plannerResponses(entries);
+  for (let i = list.length - 1; i >= 0; i--) {
+    const step = list[i].step;
+    if (!String(step.content || '').trim()) continue;
+    if (isPureHandoffEcho(step) && i > 0) continue;
+    return step;
+  }
+  return lastPlannerResponse(entries);
 }
 
 /** All user inputs in the transcript (newest last). */

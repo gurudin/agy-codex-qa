@@ -9,13 +9,13 @@ import {
 import { Progress } from './progress.mjs';
 import { buildFollowupPrompt, buildRound1Prompt } from './prompts.mjs';
 import {
-  archive, errorReason, escalateReason, fixReason, handbackMarkdown, handoffMarkdown, mergeBugs, openBugs, passReason, reportUrl
+  archive, errorReason, escalateReason, fixReason, handoffForcePrompt, handoffMarkdown, mergeBugs, openBugs, passReason, reportUrl, turnGateHint
 } from './report.mjs';
 import {
   TERMINAL, inputHash, loadBaseline, loadTask, saveBaseline, saveTask
 } from './state.mjs';
 import {
-  extractDisputes, isAskingUser, isFinalPlannerEntry, lastPlannerResponse, lineCount, readTranscript
+  extractDisputes, hasHandoffNotice, isAskingUser, isFinalPlannerEntry, lastSubstantivePlannerResponse, lineCount, readTranscript, userInputs
 } from './transcript.mjs';
 import { log, oneLine } from './util.mjs';
 import { isTestFile } from './whitelist.mjs';
@@ -143,10 +143,13 @@ export async function runStopGate(input) {
 
   const conv = input.conversationId || 'unknown';
   const userText = String(input.lastUserInput || '').trim();
+  const entries = readTranscript(input.transcriptPath);
+  if (!userText && !userInputs(entries).length) {
+    return skip('subagent or empty user turn', { project: project.id, conv });
+  }
   const hash = inputHash(userText);
   const patterns = cfg.testFilePatterns;
-  const entries = readTranscript(input.transcriptPath);
-  const lastResp = lastPlannerResponse(entries);
+  const lastResp = lastSubstantivePlannerResponse(entries);
 
   let task = loadTask(project.id, conv);
   if (task && TERMINAL.has(task.status) && task.inputHash === hash) {
@@ -333,12 +336,7 @@ function decide({ task, project, round, result, guard, patterns, entries }) {
 
   const docId = archive(task, project, result, guard);
   const url = reportUrl(project.id, docId);
-  task.pendingConsoleNotice = {
-    kind: task.status,
-    round,
-    markdown: handbackMarkdown(task, open, url)
-  };
-  if (task.status === 'awaiting_fix') response = cont(fixReason(task, open, url));
+  if (task.status === 'awaiting_fix') response = cont(fixReason(task, open, url, project.name));
   else if (task.status === 'escalated') response = cont(escalateReason(task, open, task.disputes || [], url));
   else response = cont(passReason(task, url));
 
@@ -353,25 +351,22 @@ function failTask(task, project, round, message, guard) {
   task.error = message;
   const docId = archive(task, project, null, guard);
   const url = reportUrl(project.id, docId);
-  task.pendingConsoleNotice = {
-    kind: 'error',
-    round,
-    markdown: handbackMarkdown(task, [], url)
-  };
   saveTask(project.id, task.conversationId, task);
   log('stop', `round ${round} error`, { task: task.taskId, message });
   return cont(errorReason(task, url));
 }
 
 // ---------------------------------------------------------------------------
-// PreInvocation hook: capture baseline on turn start & render pending handback notice.
+// PreInvocation hook: capture baseline on turn start & hint enabled gate.
 // ---------------------------------------------------------------------------
 
 export function runBaseline(input) {
   const ctx = resolveProject(input);
   if (!ctx || !ctx.project.enabled) return {};
   const conv = input.conversationId || 'unknown';
-  const hash = inputHash(input.lastUserInput || '');
+  const userText = String(input.lastUserInput || '').trim();
+  if (!userText && !userInputs(readTranscript(input.transcriptPath)).length) return {};
+  const hash = inputHash(userText);
   const existing = loadBaseline(ctx.project.id, conv);
   if (!existing || existing.inputHash !== hash) {
     saveBaseline(ctx.project.id, conv, {
@@ -380,24 +375,12 @@ export function runBaseline(input) {
       capturedAt: new Date().toISOString()
     });
     log('baseline', 'captured', { project: ctx.project.id, conv, repos: ctx.repos.map((r) => r.name) });
-  }
-
-  const task = loadTask(ctx.project.id, conv);
-  if (task?.pendingConsoleNotice?.markdown) {
-    const notice = task.pendingConsoleNotice;
-    const sameTurn = task.inputHash === hash;
-    delete task.pendingConsoleNotice;
-    saveTask(ctx.project.id, conv, task);
-    if (sameTurn) {
-      log('handoff', `injected handback (${notice.kind})`, { project: ctx.project.id, round: notice.round });
+    if (userText) {
       return {
         injectSteps: [
           {
             systemMessage: {
-              systemMessage: '',
-              metadata: {
-                user_markdown: notice.markdown
-              }
+              systemMessage: turnGateHint(ctx.project.name, ctx.cfg.maxRounds || 2)
             }
           }
         ]
@@ -408,28 +391,31 @@ export function runBaseline(input) {
 }
 
 // ---------------------------------------------------------------------------
-// PostInvocation hook: show an inline handoff notice right before Stop runs Codex.
+// PostInvocation hook: ensure an inline handoff notice is shown before Stop runs Codex.
 // ---------------------------------------------------------------------------
 
 export function runPostInvocationNotice(input) {
   const ctx = resolveProject(input);
   if (!ctx || !ctx.project.enabled) return {};
   const entries = readTranscript(input.transcriptPath);
+  const userText = String(input.lastUserInput || '').trim();
+  if (!userText && !userInputs(entries).length) return {};
   const finalEntry = isFinalPlannerEntry(entries);
   if (!finalEntry) return {};
 
   const { repos, cfg, project } = ctx;
   const conv = input.conversationId || 'unknown';
-  const userText = String(input.lastUserInput || '').trim();
   const hash = inputHash(userText);
   const task = loadTask(project.id, conv);
   if (task && TERMINAL.has(task.status) && task.inputHash === hash) return {};
   if (cfg.skipWhenAskingUser && isAskingUser(finalEntry.step)) return {};
 
+  const isFirstRound = !task || TERMINAL.has(task.status);
   let nextRound = 1;
   let maxRounds = cfg.maxRounds || 2;
-  if (!task || TERMINAL.has(task.status)) {
-    const baseline = loadBaseline(project.id, conv);
+  let baseline = null;
+  if (isFirstRound) {
+    baseline = loadBaseline(project.id, conv);
     const base = baseline && baseline.inputHash === hash
       ? baseline
       : defaultWorkspaceBaseline(repos);
@@ -440,16 +426,38 @@ export function runPostInvocationNotice(input) {
     maxRounds = task.maxRounds || maxRounds;
   }
 
+  if (hasHandoffNotice(finalEntry.step.content)) {
+    log('handoff', 'notice already present', { project: project.id, round: nextRound, maxRounds });
+    return {};
+  }
+
+  const promptKey = `${hash}:R${nextRound}`;
+  if (isFirstRound) {
+    if (baseline?.handoffPrompted === promptKey) {
+      log('handoff', 'already prompted', { project: project.id, round: nextRound });
+      return {};
+    }
+    const baseToSave = baseline && baseline.inputHash === hash
+      ? { ...baseline, handoffPrompted: promptKey }
+      : { inputHash: hash, ...defaultWorkspaceBaseline(repos), handoffPrompted: promptKey, capturedAt: new Date().toISOString() };
+    saveBaseline(project.id, conv, baseToSave);
+  } else {
+    if (task.handoffPrompted === promptKey) {
+      log('handoff', 'already prompted', { project: project.id, round: nextRound });
+      return {};
+    }
+    task.handoffPrompted = promptKey;
+    saveTask(project.id, conv, task);
+  }
+
   const md = handoffMarkdown(nextRound, maxRounds, project.name);
-  log('handoff', 'injected notice', { project: project.id, round: nextRound, maxRounds });
+  log('handoff', 'forcing handoff notice', { project: project.id, round: nextRound, maxRounds });
   return {
+    terminationBehavior: 'force_continue',
     injectSteps: [
       {
         systemMessage: {
-          systemMessage: '',
-          metadata: {
-            user_markdown: md
-          }
+          systemMessage: handoffForcePrompt(md, nextRound)
         }
       }
     ]

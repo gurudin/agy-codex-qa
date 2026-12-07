@@ -161,16 +161,23 @@ function bugBlock(b) {
   ].filter(Boolean).join('\n');
 }
 
-export function fixReason(task, bugs, url) {
-  return `【Codex QA · 第 ${task.round}/${task.maxRounds} 轮未通过】Codex 实测发现以下 Bug，请修复：
+export function fixReason(task, bugs, url, projectName = '') {
+  const handback = handbackMarkdown(task, bugs, url);
+  const nextRound = (task.round || 1) + 1;
+  const maxRounds = task.maxRounds || 2;
+  const nextHandoff = handoffMarkdown(nextRound, maxRounds, projectName);
+  return `【Codex QA · 第 ${task.round}/${maxRounds} 轮未通过】Codex 实测发现以下 Bug，请修复：
 
 ${bugs.map(bugBlock).join('\n')}
 
 要求：
-1. 只修复上面列出的问题，不要扩展需求，不要顺手重构。
-2. **不要修改任何测试文件**（测试由 Codex 负责）。
-3. 如果你确认某条是测试本身写错或需求理解偏差，不要改测试，在回复中单独写一行：\`[QA:DISPUTE B1] 你的理由\`。
-4. 修复完成后正常结束回复即可，Hook 会自动交给 Codex 复验。
+1. **先在回复正文播报打回状态**：在开始修复（发出第一批工具调用）的同一条回复正文中，先原样输出下面这一行，让用户在控制台立刻看到 Codex 已将问题打回给你：
+   ${handback}
+2. 只修复上面列出的问题，不要扩展需求，不要顺手重构。
+3. **不要修改任何测试文件**（测试由 Codex 负责）。
+4. 如果你确认某条是测试本身写错或需求理解偏差，不要改测试，在回复中单独写一行：\`[QA:DISPUTE B1] 你的理由\`。
+5. **修复完成后播报复验交接**：修完后在结束回复末尾原样附上下面这一行，再正常结束回复，Hook 会自动交给 Codex 复验：
+   ${nextHandoff}
 
 完整报告：${url}`;
 }
@@ -208,26 +215,34 @@ export function feedbackBlock(task, url = '') {
 }
 
 export function escalateReason(task, bugs, disputes, url) {
+  const handback = handbackMarkdown(task, bugs, url);
   return `【Codex QA · 已达 ${task.maxRounds} 轮上限，熔断】自动修复已停止。**不要再修改任何代码。**
 
 仍未解决的问题：
 ${bugs.map(bugBlock).join('\n') || '（无）'}
 ${disputes.length ? `\n你提出过的异议：\n${disputes.map((d) => `- ${d.bugId}：${oneLine(d.reason, 300)}`).join('\n')}\n` : ''}
-请向用户简明汇报：未解决的问题、你和 Codex 的分歧点（如有）、可选的处理方案，然后停止等待用户裁决，并在回复末尾原样附上以下反馈块：
+请在回复开头原样输出下面这一行交接状态，再简明汇报未解决的问题、你和 Codex 的分歧点（如有）与可选方案，停止等待用户裁决，并在回复末尾原样附上反馈块：
+
+${handback}
 
 ${feedbackBlock(task, url)}`;
 }
 
 export function passReason(task, url) {
   const suggestions = task.suggestions || [];
+  const handback = handbackMarkdown(task, [], url);
   if (suggestions.length) {
-    return `【Codex QA · 通过（R${task.round}/${task.maxRounds}）】0 遗留问题。Codex 提出了以下非阻断建议，**不要修改任何代码**，请简要转述给用户由其决定是否采纳，并在回复末尾原样附上以下反馈块：
+    return `【Codex QA · 通过（R${task.round}/${task.maxRounds}）】0 遗留问题。Codex 提出了以下非阻断建议，**不要修改任何代码**，请在回复开头原样输出下面这一行交接状态，再简要转述建议由用户决定是否采纳，并在回复末尾原样附上反馈块：
+
+${handback}
 
 ${suggestions.map((s) => `- ${s.id} [${s.category}] ${s.content}`).join('\n')}
 
 ${feedbackBlock(task, url)}`;
   }
-  return `【Codex QA · 通过（R${task.round}/${task.maxRounds}）】验收通过且无遗留问题。**不要修改任何代码**，请直接向用户输出以下反馈块结束本轮：
+  return `【Codex QA · 通过（R${task.round}/${task.maxRounds}）】验收通过且无遗留问题。**不要修改任何代码**，请直接向用户原样输出下面这一行交接状态与反馈块以结束本轮：
+
+${handback}
 
 ${feedbackBlock(task, url)}`;
 }
@@ -241,7 +256,10 @@ export function errorReason(taskOrMessage, url = '') {
     ? { status: 'error', error: taskOrMessage }
     : taskOrMessage;
   const message = task.error || '未知错误';
-  return `【Codex QA · 未能执行】${oneLine(message, 300)}。本轮改动**未经过** Codex 验收。**不要修改任何代码**，请用一句话告知用户 QA 未执行及原因，并在回复末尾原样附上以下反馈块：
+  const handback = handbackMarkdown(task, [], url);
+  return `【Codex QA · 未能执行】${oneLine(message, 300)}。本轮改动**未经过** Codex 验收。**不要修改任何代码**，请在回复开头原样输出下面这一行交接状态，用一句话告知用户 QA 未执行及原因，并在回复末尾原样附上反馈块：
+
+${handback}
 
 ${feedbackBlock(task, url)}`;
 }
@@ -249,16 +267,28 @@ ${feedbackBlock(task, url)}`;
 /** Inline chat notice shown right before the Stop hook launches Codex. */
 export function handoffMarkdown(round, maxRounds, projectName = '') {
   const phase = round > 1
-    ? '修复已完成，已移交给 **Codex** 进行复验'
+    ? '修复已完成，已再次移交给 **Codex** 做复验'
     : '开发功能已完成，已移交给 **Codex** 做验收';
   const scope = projectName ? `（\`${projectName}\` · \`R${round}/${maxRounds}\`）` : `（\`R${round}/${maxRounds}\`）`;
   return `⏳ ${phase}${scope}，[点击查看进度](sidecar://agy-codex-qa/codex_qa/)`;
 }
 
+/** One-time PreInvocation hint injected when a new user turn begins on an enabled project. */
+export function turnGateHint(projectName, maxRounds = 2) {
+  return `【AGY-CODEX-QA】当前项目 \`${projectName}\` 已开启 Codex QA 门禁（最大 ${maxRounds} 轮）。如果你本轮修改了业务代码并准备结束回复进入 Codex 验收，请在回复末尾原样附上下面这一行交接提示：\n\n${handoffMarkdown(1, maxRounds, projectName)}`;
+}
+
+/** PostInvocation fallback prompt when the model forgot to include the handoff line. */
+export function handoffForcePrompt(md, round = 1) {
+  const stepText = round > 1 ? `第 ${round} 轮复验` : '第 1 轮验收';
+  return `【AGY-CODEX-QA 交接播报】本轮业务代码改动即将自动交给 Codex 执行${stepText}，你上一条回复末尾尚未包含交接状态行。请**不要调用任何工具、不要修改任何文件、不要重复前文内容**，仅向用户原样输出下面这一行，然后立即结束回复：\n\n${md}`;
+}
+
 /** Inline chat notice shown right after Codex finishes a round and hands control back to Gemini. */
 export function handbackMarkdown(task, openList = [], url = '') {
   const { found, fixed, remaining } = bugStats(task);
-  const roundTag = `\`R${task.round}/${task.maxRounds}\``;
+  const roundTag = task.round ? `\`R${task.round}/${task.maxRounds || 2}\`` : '';
+  const roundParen = roundTag ? `（${roundTag}）` : '';
   const link = url ? ` · [查看报告](${url})` : '';
 
   if (task.status === 'awaiting_fix') {
@@ -268,18 +298,18 @@ export function handbackMarkdown(task, openList = [], url = '') {
       .join('；');
     const more = (openList || []).length > 3 ? ` 等 ${openList.length} 项` : '';
     const detail = preview ? `（${preview}${more}）` : '';
-    return `🔴 **Codex 验收未通过（${roundTag}）**，发现 \`${openList.length || remaining}\` 个问题${detail}，已打回给 **Gemini** 修复${link}`;
+    return `🔴 **Codex 验收未通过${roundParen}**，发现 \`${openList.length || remaining}\` 个问题${detail}，已打回给 **Gemini** 修复${link}`;
   }
 
   if (task.status === 'escalated') {
-    return `⚠️ **Codex 复验仍未收敛（${roundTag}）**（发现 \`${found}\` · 修复 \`${fixed}\` · 遗留 \`${remaining}\`），已触发熔断，交由 **Gemini** 汇总等待你裁决${link}`;
+    return `⚠️ **Codex 复验仍未收敛${roundParen}**（发现 \`${found}\` · 修复 \`${fixed}\` · 遗留 \`${remaining}\`），已触发熔断，交由 **Gemini** 汇总等待你裁决${link}`;
   }
 
   if (task.status === 'passed') {
     const sugCount = (task.suggestions || []).length;
     const sugNote = sugCount ? ` · 建议 \`${sugCount}\`` : '';
-    return `✅ **Codex 验收通过（${roundTag}）**（发现 \`${found}\` · 修复 \`${fixed}\` · 遗留 \`${remaining}\`${sugNote}），已交回 **Gemini** 输出最终验收反馈${link}`;
+    return `✅ **Codex 验收通过${roundParen}**（发现 \`${found}\` · 修复 \`${fixed}\` · 遗留 \`${remaining}\`${sugNote}），已交回 **Gemini** 输出最终验收反馈${link}`;
   }
 
-  return `❌ **Codex 未能完成验收（${roundTag}）**（原因：\`${oneLine(task.error || '未知错误', 80)}\`），已放行并交由 **Gemini** 说明${link}`;
+  return `❌ **Codex 未能完成验收${roundParen}**（原因：\`${oneLine(task.error || '未知错误', 80)}\`），已放行并交由 **Gemini** 说明${link}`;
 }
