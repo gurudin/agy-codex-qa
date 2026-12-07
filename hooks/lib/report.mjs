@@ -1,0 +1,190 @@
+import {
+  addProjectDoc,
+  addProjectSuggestions,
+  loadConfig,
+  upsertProjectRun
+} from '../../sidecars/codex_qa/store.mjs';
+import { displayTime, oneLine } from './util.mjs';
+import { isBlocking } from './state.mjs';
+
+const STATUS_TEXT = { new: '新发现', unfixed: '未修复', partial: '部分修复', fixed: '已修复', withdrawn: '已撤回' };
+
+export function reportUrl(projectId, docId) {
+  const port = loadConfig().bsPort || 18765;
+  return `http://127.0.0.1:${port}/bs?project=${encodeURIComponent(projectId)}&doc=${encodeURIComponent(docId)}`;
+}
+
+/** Merge one round's Codex bugs into the task-level bug ledger. */
+export function mergeBugs(task, round, bugs) {
+  const ledger = task.bugs || {};
+  for (const b of bugs) {
+    const prev = ledger[b.id] || { id: b.id, rounds: {} };
+    ledger[b.id] = {
+      ...prev,
+      title: b.title || prev.title || '',
+      severity: b.severity || prev.severity || 'major',
+      location: b.location || prev.location || '',
+      evidence: b.evidence || prev.evidence || '',
+      expected: b.expected || prev.expected || '',
+      actual: b.actual || prev.actual || '',
+      status: b.status,
+      rounds: { ...prev.rounds, [round]: b.status }
+    };
+  }
+  task.bugs = ledger;
+  return Object.values(ledger);
+}
+
+export function openBugs(task) {
+  return Object.values(task.bugs || {}).filter(isBlocking);
+}
+
+function guardText(guard) {
+  if (!guard) return '未执行';
+  const parts = [];
+  if (guard.violations.length) parts.push(`拦截并回滚 ${guard.violations.length} 个越界文件（${guard.violations.slice(0, 5).join(', ')}）`);
+  if (guard.headReset) parts.push('撤销了 Codex 的 git 提交');
+  return parts.length ? parts.join('；') : '0 次越界修改';
+}
+
+function docStatus(task) {
+  if (task.status === 'passed') return { status: 'passed', statusText: `通过 R${task.round}` };
+  if (task.status === 'escalated') return { status: 'escalated', statusText: '待裁决' };
+  if (task.status === 'error') return { status: 'escalated', statusText: '执行失败' };
+  return { status: 'running', statusText: `R${task.round} 打回` };
+}
+
+function buildDoc(task, project, result, guard) {
+  const bugs = Object.values(task.bugs || {});
+  const roundCols = Array.from({ length: task.round }, (_, i) => i + 1);
+  const header = `# ${task.title} · Codex 验收报告
+
+> 项目：\`${project.name}\` · 会话：\`${task.conversationId}\` · 轮次：R${task.round}/${task.maxRounds} · 结论：**${docStatus(task).statusText}**
+
+## 用户需求
+${task.requirements.map((r, i) => `${i + 1}. ${oneLine(r, 400)}`).join('\n')}
+
+## 冻结测试基线
+${(task.testPlan || []).map((t) => `- [${t.result === 'pass' ? 'x' : ' '}] **${t.id}** ${t.title}${t.result && t.result !== 'pass' ? `（${t.result}）` : ''}`).join('\n') || '（无）'}
+
+## Codex 编写 / 维护的测试文件
+${(task.testFiles || []).map((f) => `- \`${f}\``).join('\n') || '（无）'}
+
+## 业务源码边界校验
+- ${guardText(guard)}
+
+## Bug 修复程度跟踪
+${bugs.length ? `| 编号 | 位置 | 问题 | ${roundCols.map((r) => `R${r}`).join(' | ')} |
+| :--- | :--- | :--- | ${roundCols.map(() => ':---:').join(' | ')} |
+${bugs.map((b) => `| ${b.id} | \`${b.location || '-'}\` | ${oneLine(b.title, 80)} | ${roundCols.map((r) => STATUS_TEXT[b.rounds[r]] || '-').join(' | ')} |`).join('\n')}` : '无 Bug'}
+
+## 非 Bug 建议（由用户决定是否采纳）
+${(task.suggestions || []).map((s, i) => `${i + 1}. [${s.category}] ${s.content}`).join('\n') || '（无）'}
+`;
+  const body = result?.reportMarkdown ? `\n---\n\n## Codex 原始报告（R${task.round}）\n\n${result.reportMarkdown}\n` : '';
+  return header + body;
+}
+
+/** Persist the doc, run timeline and suggestions for the B/S hub. */
+export function archive(task, project, result, guard) {
+  const docId = `qa-${task.taskId}`;
+  const { status, statusText } = docStatus(task);
+  const bugs = Object.values(task.bugs || {});
+  const open = bugs.filter(isBlocking).length;
+  const summary = task.status === 'error'
+    ? oneLine(task.error || 'Codex 执行失败', 60)
+    : `${bugs.length} Bug（未解决 ${open}）· ${(task.suggestions || []).length} 条建议`;
+
+  addProjectDoc(project.id, {
+    id: docId,
+    title: `${task.title} · 验收报告`,
+    status,
+    statusText,
+    summary,
+    conversationTitle: task.title,
+    updatedAt: displayTime(),
+    type: '验收报告'
+  }, buildDoc(task, project, result, guard));
+
+  upsertProjectRun(project.id, {
+    id: task.taskId,
+    conversationTitle: task.title,
+    status: task.status === 'passed' ? 'passed' : task.status === 'awaiting_fix' ? 'running' : 'escalated',
+    rounds: task.round,
+    maxRounds: task.maxRounds,
+    updatedAt: displayTime(),
+    docId,
+    frozenBaseline: (task.testPlan || []).map((t) => `${t.id} ${t.title}`),
+    testFiles: task.testFiles || [],
+    sourceGuard: guardText(guard),
+    bugs: bugs.map((b) => ({
+      id: b.id,
+      file: b.location,
+      title: b.title,
+      r1: b.rounds[1] || '-',
+      r2: b.rounds[2] || '-'
+    }))
+  });
+
+  if (task.status === 'passed' && (task.suggestions || []).length) {
+    addProjectSuggestions(project.id, task.suggestions.map((s) => ({
+      id: `${task.taskId}-${s.id}`,
+      taskId: task.taskId,
+      conversationTitle: task.title,
+      category: s.category,
+      content: s.content,
+      status: 'pending'
+    })));
+  }
+  return docId;
+}
+
+// ---------------------------------------------------------------------------
+// Messages injected back to Gemini via {"decision":"continue","reason":...}
+// ---------------------------------------------------------------------------
+
+function bugBlock(b) {
+  return [
+    `- **${b.id}** [${b.severity}] ${b.title}${b.location ? `（${b.location}）` : ''}${b.status && b.status !== 'new' ? ` — 当前：${STATUS_TEXT[b.status] || b.status}` : ''}`,
+    b.evidence ? `  - 证据：${oneLine(b.evidence, 400)}` : '',
+    b.expected ? `  - 期望：${oneLine(b.expected, 200)}` : '',
+    b.actual ? `  - 实际：${oneLine(b.actual, 200)}` : ''
+  ].filter(Boolean).join('\n');
+}
+
+export function fixReason(task, bugs, url) {
+  return `【Codex QA · 第 ${task.round}/${task.maxRounds} 轮未通过】Codex 实测发现以下 Bug，请修复：
+
+${bugs.map(bugBlock).join('\n')}
+
+要求：
+1. 只修复上面列出的问题，不要扩展需求，不要顺手重构。
+2. **不要修改任何测试文件**（测试由 Codex 负责）。
+3. 如果你确认某条是测试本身写错或需求理解偏差，不要改测试，在回复中单独写一行：\`[QA:DISPUTE B1] 你的理由\`。
+4. 修复完成后正常结束回复即可，Hook 会自动交给 Codex 复验。
+
+完整报告：${url}`;
+}
+
+export function escalateReason(task, bugs, disputes, url) {
+  return `【Codex QA · 已达 ${task.maxRounds} 轮上限，熔断】自动修复已停止。**不要再修改任何代码。**
+
+仍未解决的问题：
+${bugs.map(bugBlock).join('\n') || '（无）'}
+${disputes.length ? `\n你提出过的异议：\n${disputes.map((d) => `- ${d.bugId}：${oneLine(d.reason, 300)}`).join('\n')}\n` : ''}
+请向用户简明汇报：未解决的问题、你和 Codex 的分歧点（如有）、可选的处理方案，然后停止，等待用户裁决。
+
+完整报告：${url}`;
+}
+
+export function suggestionReason(task, url) {
+  return `【Codex QA · 通过（R${task.round}/${task.maxRounds}）】0 Bug。Codex 提出了以下非阻断建议，**不要修改任何代码**，请简要转述给用户，由用户决定是否采纳：
+
+${task.suggestions.map((s) => `- ${s.id} [${s.category}] ${s.content}`).join('\n')}
+
+完整报告：${url}`;
+}
+
+export function errorReason(message) {
+  return `【Codex QA · 未能执行】${oneLine(message, 300)}。本轮改动**未经过** Codex 验收。不要修改代码，请用一句话告知用户 QA 未执行及原因。`;
+}

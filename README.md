@@ -2,7 +2,7 @@
 
 Hook-driven QA gate & local dashboard plugin for **Google Antigravity**: Gemini writes production code while local **OpenAI Codex CLI** independently writes tests, verifies bug fixes, and archives QA docs without touching source code.
 
-## Phase 1 (Current): Antigravity Extension UI + Local B/S Hub
+## Phase 1: Antigravity Extension UI + Local B/S Hub
 
 - **Antigravity Right-Side Extension (`扩展 > Codex QA`)**:
   - **Idle state**: Flat native list of recent generated QA documents; click any document to read inline.
@@ -28,7 +28,37 @@ node sidecars/codex_qa/main.mjs
 # Full B/S Hub:     http://127.0.0.1:18765/bs
 ```
 
+## Phase 2: Codex QA Gate (Antigravity Hooks)
+
+Registered in [`hooks.json`](hooks.json):
+
+| Hook | Script | Purpose |
+| :--- | :--- | :--- |
+| `Stop` | `hooks/stop-gate.mjs` | When the agent finishes a turn that changed business code, run Codex QA and block / report based on the verdict. |
+| `PreInvocation` | `hooks/pre-invocation.mjs` | Record the repo baseline when a user turn starts, so only changes made during the turn are verified (commits included). |
+| `PreToolUse` | `hooks/guard-tests.mjs` | Deny the developer agent writing whitelisted test files (tests belong to Codex). |
+
+Stop-hook flow:
+
+1. **Pre-filter** (no Codex cost): abnormal termination, no git workspace, project gate off, no business-code change since the turn baseline (tests/docs ignored), or the agent is asking the user (`[QA:WAIT_USER]` marker or question heuristics) → allow.
+2. **Snapshot** every dirty/untracked file into git's object store.
+3. **Codex**: round 1 `codex exec` freezes the test plan, writes tests (whitelist only) and runs them; later rounds `codex exec resume <thread>` re-verify only the listed bugs plus regression. Output is forced into [`qa-result.schema.json`](hooks/schemas/qa-result.schema.json).
+4. **Boundary guard**: any Codex change outside the test whitelist is restored to the developer's version; Codex commits are undone.
+5. **Decision**: bugs in round 1 → `continue` with a bug list; bugs after `maxRounds` (default 2) → `continue` with an escalation (stop and ask the user); 0 bugs + suggestions → `continue` to relay suggestions without code changes; 0 bugs → silent allow. Codex errors fail open with a one-line notice.
+6. **Archive** report, run timeline and suggestions to `~/.codex-qa-hub/projects/<project>/` (visible in the Aux Pane and B/S hub). Live progress is written to `~/.codex-qa-hub/active_task.json`; hook logs go to `~/.codex-qa-hub/hook.log`.
+
+Developer-agent cooperation rules ship in [`rules/AGENTS.md`](rules/AGENTS.md) (disputes use `[QA:DISPUTE B1] reason`).
+
+Optional settings in `~/.codex-qa-hub/config.json`: `maxRounds`, `testFilePatterns`, `skipWhenAskingUser`, `codexBin`, `codexModel`, `codexSandbox` (default `workspace-write`), `codexTimeoutSec` (default 1500), and per-project `enabled` / `testCommand`.
+
+### Tests
+
+```bash
+npm test              # hook state machine with a fake Codex (no quota used)
+npm run smoke:codex   # one real Codex run in a throwaway repo
+```
+
 ## Roadmap
 
 - [x] Phase 1: Antigravity Sidecar Extension UI + Local B/S Hub (`~/.codex-qa-hub/`)
-- [ ] Phase 2: Antigravity `Stop` Hook (`hooks.json`) + business source snapshot guard + Codex `exec`/`resume` verification loop (first-run baseline freeze, 2-round deadlock breaker, non-blocking suggestions handoff)
+- [x] Phase 2: `Stop` / `PreInvocation` / `PreToolUse` hooks + source snapshot guard + Codex `exec`/`resume` verification loop (first-run baseline freeze, 2-round breaker, non-blocking suggestions handoff)

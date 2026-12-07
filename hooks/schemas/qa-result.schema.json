@@ -1,0 +1,68 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "testPlan", "testFiles", "testRuns", "bugs", "suggestions", "reportMarkdown"],
+  "properties": {
+    "verdict": { "type": "string", "enum": ["pass", "fail"] },
+    "summary": { "type": "string" },
+    "testPlan": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "result"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "result": { "type": "string", "enum": ["pass", "fail", "skipped"] }
+        }
+      }
+    },
+    "testFiles": { "type": "array", "items": { "type": "string" } },
+    "testRuns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "exitCode", "summary"],
+        "properties": {
+          "command": { "type": "string" },
+          "exitCode": { "type": "integer" },
+          "summary": { "type": "string" }
+        }
+      }
+    },
+    "bugs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "severity", "status", "location", "evidence", "expected", "actual"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "severity": { "type": "string", "enum": ["blocker", "major", "minor"] },
+          "status": { "type": "string", "enum": ["new", "unfixed", "partial", "fixed", "withdrawn"] },
+          "location": { "type": "string" },
+          "evidence": { "type": "string" },
+          "expected": { "type": "string" },
+          "actual": { "type": "string" }
+        }
+      }
+    },
+    "suggestions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "category", "content"],
+        "properties": {
+          "id": { "type": "string" },
+          "category": { "type": "string" },
+          "content": { "type": "string" }
+        }
+      }
+    },
+    "reportMarkdown": { "type": "string" }
+  }
+}

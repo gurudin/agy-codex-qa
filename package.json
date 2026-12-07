@@ -1,0 +1,11 @@
+{
+  "name": "agy-codex-qa",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Hook-driven Codex QA gate and local dashboard plugin for Google Antigravity.",
+  "scripts": {
+    "test": "node --test hooks/test/whitelist.test.mjs hooks/test/gate.test.mjs",
+    "smoke:codex": "bash hooks/test/smoke-real-codex.sh"
+  }
+}

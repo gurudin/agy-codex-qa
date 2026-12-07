@@ -33,6 +33,11 @@ export const DEFAULT_CONFIG = {
   newProjectDefaultEnabled: true,
   skipWhenAskingUser: true,
   testFilePatterns: DEFAULT_TEST_PATTERNS,
+  // Codex CLI runtime options used by the Stop hook.
+  codexBin: '',
+  codexModel: '',
+  codexSandbox: 'workspace-write',
+  codexTimeoutSec: 1500,
   projects: {}
 };
 
@@ -137,6 +142,26 @@ export function listProjectRuns(projectId) {
   const runsPath = join(projectDir(projectId), 'runs.json');
   const runs = readJson(runsPath, []);
   return Array.isArray(runs) ? runs : [];
+}
+
+export function upsertProjectRun(projectId, run) {
+  const runs = listProjectRuns(projectId).filter((r) => r.id !== run.id);
+  runs.unshift(run);
+  writeJson(join(projectDir(projectId), 'runs.json'), runs);
+  return run;
+}
+
+export function addProjectSuggestions(projectId, items = []) {
+  if (!items.length) return [];
+  const list = listProjectSuggestions(projectId);
+  const known = new Set(list.map((s) => s.id));
+  const fresh = items.filter((s) => !known.has(s.id));
+  writeJson(join(projectDir(projectId), 'suggestions.json'), [...fresh, ...list]);
+  return fresh;
+}
+
+export function projectDataDir(projectId) {
+  return projectDir(projectId);
 }
 
 export function listProjectSuggestions(projectId) {

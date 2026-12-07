@@ -1,0 +1,34 @@
+{
+  "agy-codex-qa-stop-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/stop-gate.mjs",
+        "timeout": 1800
+      }
+    ]
+  },
+  "agy-codex-qa-baseline": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/pre-invocation.mjs",
+        "timeout": 20
+      }
+    ]
+  },
+  "agy-codex-qa-test-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/guard-tests.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
