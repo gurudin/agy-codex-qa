@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>agy-codex-qa · QA 文档与门禁管理台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bs-shell">
+    <!-- Left Sidebar mirroring Antigravity Projects -->
+    <aside class="bs-sidebar">
+      <div class="bs-brand">
+        <div class="aux-brand">
+          <span id="bs-dot" class="status-dot idle"></span>
+          <span class="aux-title">Codex QA</span>
+        </div>
+        <span id="bs-port-tag" class="aux-round-label">:18765</span>
+      </div>
+
+      <nav class="bs-nav">
+        <div>
+          <div class="bs-group-label">
+            <span>项目列表</span>
+            <span id="bs-proj-count" class="mono">0</span>
+          </div>
+          <div id="bs-proj-list"></div>
+        </div>
+
+        <div style="border-top:1px solid var(--qa-line); padding-top:12px;">
+          <div id="bs-nav-settings" class="bs-proj-item">
+            <div class="bs-proj-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--qa-muted)">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              </svg>
+              <span class="bs-proj-name">全局规则与白名单</span>
+            </div>
+          </div>
+        </div>
+      </nav>
+
+      <div class="bs-sidebar-footer">
+        <div id="bs-hub-path" class="mono truncate">~/.codex-qa-hub</div>
+        <div style="display:flex; gap:10px; padding-top:4px;">
+          <button id="bs-btn-clear-demo" type="button" class="text-link-btn">清空演示数据</button>
+          <button id="bs-btn-seed-demo" type="button" class="text-link-btn hidden">载入演示数据</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <section class="bs-main">
+      <header class="bs-topbar">
+        <div id="bs-topbar-head" class="bs-topbar-head"></div>
+        <div id="bs-tabs" class="bs-tabs">
+          <button type="button" class="bs-tab active" data-tab="docs">测试文档库</button>
+          <button type="button" class="bs-tab" data-tab="runs">验收与修复记录</button>
+          <button type="button" class="bs-tab" data-tab="suggestions">Codex 建议箱</button>
+        </div>
+      </header>
+
+      <main id="bs-content" class="bs-content"></main>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="/bs.js"></script>
+</body>
+</html>

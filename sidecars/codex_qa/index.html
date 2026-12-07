@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Codex QA</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="aux-shell">
+    <!-- Flat Native Header -->
+    <header class="aux-header">
+      <div class="aux-brand">
+        <span id="status-dot" class="status-dot idle"></span>
+        <span class="aux-title">Codex QA</span>
+        <span id="round-label" class="aux-round-label hidden"></span>
+      </div>
+      <div class="icon-actions">
+        <button id="btn-open-bs" class="icon-btn" title="在浏览器打开 B/S 管理台" aria-label="打开 B/S 管理台">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7 17L17 7"></path>
+            <path d="M8 7h9v9"></path>
+          </svg>
+        </button>
+        <button id="btn-settings" class="icon-btn" title="项目快速设置" aria-label="设置">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Project + Gate Bar -->
+    <div class="aux-subbar">
+      <div class="project-picker">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+        </svg>
+        <div class="select-wrap">
+          <select id="project-select" class="project-select" aria-label="当前项目"></select>
+          <svg class="select-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 9l6 6 6-6"></path>
+          </svg>
+        </div>
+      </div>
+      <label class="gate-control">
+        <span>门禁</span>
+        <button id="gate-switch" type="button" class="slim-switch on" role="switch" aria-checked="true">
+          <span class="slim-switch-thumb"></span>
+        </button>
+      </label>
+    </div>
+
+    <!-- Collapsible Quick Settings Drawer -->
+    <div id="settings-drawer" class="settings-drawer hidden">
+      <div class="field-group">
+        <label class="field-label" for="input-test-cmd">项目测试命令（留空则 Codex 自动识别）</label>
+        <input id="input-test-cmd" class="flat-input mono" type="text" placeholder="例如 npm test / pytest -q" />
+      </div>
+      <div class="drawer-actions">
+        <button id="btn-demo-run" type="button" class="ghost-btn">演示一次任务</button>
+        <button id="btn-save-cmd" type="button" class="primary-btn">保存</button>
+      </div>
+    </div>
+
+    <!-- Main Dynamic Body: Idle (Recent Docs / In-pane Reader) OR Running (Live Progress) -->
+    <main id="aux-body" class="aux-body"></main>
+
+    <!-- Minimal Footer -->
+    <footer class="aux-footer">
+      <span id="footer-hint">点击任意文档原地阅读</span>
+      <button id="footer-port" type="button" class="text-link-btn mono">:18765</button>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

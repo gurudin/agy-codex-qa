@@ -1,0 +1,8 @@
+{
+  "name": "agy-codex-qa",
+  "displayName": "Codex QA",
+  "version": "0.1.0",
+  "description": "Hook-driven QA gate & local dashboard for Google Antigravity: Gemini writes production code while local OpenAI Codex CLI independently writes tests, verifies bug fixes, and archives QA docs.",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/gurudin/agy-codex-qa"
+}

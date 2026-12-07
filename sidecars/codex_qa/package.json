@@ -1,0 +1,6 @@
+{
+  "name": "agy-codex-qa-sidecar",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Antigravity Aux Pane & local B/S dashboard for agy-codex-qa"
+}
