@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 
@@ -55,7 +55,9 @@ function readJson(filePath, fallback) {
 
 function writeJson(filePath, data) {
   ensureDir(join(filePath, '..'));
-  writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n', 'utf-8');
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', 'utf-8');
+  renameSync(tmpPath, filePath);
 }
 
 export function slugifyProject(nameOrPath) {
@@ -90,19 +92,101 @@ export function saveConfig(next) {
   return next;
 }
 
-export function loadActiveTask() {
-  initStore();
-  if (!existsSync(ACTIVE_TASK_PATH)) return null;
-  const task = readJson(ACTIVE_TASK_PATH, null);
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code !== 'ESRCH';
+  }
+}
+
+function projectActiveTaskPath(projectId) {
+  return join(projectDir(projectId), 'active_task.json');
+}
+
+const STALE_NO_PID_MS = 15 * 60 * 1000;
+
+function readLiveTaskFile(filePath) {
+  if (!existsSync(filePath)) return null;
+  const task = readJson(filePath, null);
   if (!task || task.status === 'idle') return null;
+  if (Number.isInteger(task.pid) && !isPidAlive(task.pid)) {
+    try { rmSync(filePath, { force: true }); } catch { /* ignore */ }
+    return null;
+  }
+  const isDemo = String(task.id || '').startsWith('DEMO-');
+  const lastBeat = Number(task.updatedAt || task.startedAt || 0);
+  if (!Number.isInteger(task.pid) && !isDemo && lastBeat > 0 && Date.now() - lastBeat > STALE_NO_PID_MS) {
+    try { rmSync(filePath, { force: true }); } catch { /* ignore */ }
+    return null;
+  }
   return task;
 }
 
-export function saveActiveTask(task) {
+export function loadProjectActiveTask(projectId) {
+  initStore();
+  if (!projectId) return null;
+  const local = readLiveTaskFile(projectActiveTaskPath(projectId));
+  if (local) return local;
+  const legacy = readLiveTaskFile(ACTIVE_TASK_PATH);
+  if (legacy && legacy.projectId === projectId) return legacy;
+  return null;
+}
+
+export function loadActiveTasks() {
+  initStore();
+  const byProject = new Map();
+  const cfg = readJson(CONFIG_PATH, {});
+  const projectIds = new Set(Object.keys(cfg.projects || {}));
+  try {
+    for (const entry of readdirSync(PROJECTS_DIR)) projectIds.add(entry);
+  } catch { /* ignore */ }
+  for (const id of projectIds) {
+    const t = readLiveTaskFile(projectActiveTaskPath(id));
+    if (t) byProject.set(t.projectId || id, t);
+  }
+  const legacy = readLiveTaskFile(ACTIVE_TASK_PATH);
+  if (legacy && !byProject.has(legacy.projectId || '')) {
+    byProject.set(legacy.projectId || '', legacy);
+  }
+  return [...byProject.values()];
+}
+
+export function loadActiveTask(projectId = '') {
+  initStore();
+  if (projectId) return loadProjectActiveTask(projectId);
+  const legacy = readLiveTaskFile(ACTIVE_TASK_PATH);
+  if (legacy) return legacy;
+  return loadActiveTasks()[0] || null;
+}
+
+export function saveActiveTask(task, projectId = '') {
   initStore();
   if (!task) {
+    const pid = String(projectId || '').trim();
+    if (pid) {
+      const pFile = projectActiveTaskPath(pid);
+      if (existsSync(pFile)) rmSync(pFile, { force: true });
+      const legacy = readJson(ACTIVE_TASK_PATH, null);
+      if (!legacy || !legacy.projectId || legacy.projectId === pid || (Number.isInteger(legacy.pid) && !isPidAlive(legacy.pid))) {
+        if (existsSync(ACTIVE_TASK_PATH)) rmSync(ACTIVE_TASK_PATH, { force: true });
+      }
+      return null;
+    }
     if (existsSync(ACTIVE_TASK_PATH)) rmSync(ACTIVE_TASK_PATH, { force: true });
+    try {
+      for (const entry of readdirSync(PROJECTS_DIR)) {
+        const pFile = projectActiveTaskPath(entry);
+        if (existsSync(pFile)) rmSync(pFile, { force: true });
+      }
+    } catch { /* ignore */ }
     return null;
+  }
+  const targetProjectId = String(projectId || task.projectId || '').trim();
+  if (targetProjectId) {
+    writeJson(projectActiveTaskPath(targetProjectId), task);
   }
   writeJson(ACTIVE_TASK_PATH, task);
   return task;
@@ -233,6 +317,9 @@ export function registerProject(name, projectPath = '') {
 
 export function buildFullState(requestedProjectId = '') {
   const cfg = loadConfig();
+  const activeTasks = loadActiveTasks();
+  const activeByProject = new Map(activeTasks.map((t) => [t.projectId || '', t]));
+
   const projects = Object.values(cfg.projects).map((p) => {
     const docs = listProjectDocs(p.id);
     const runs = listProjectRuns(p.id);
@@ -241,19 +328,20 @@ export function buildFullState(requestedProjectId = '') {
       ...p,
       docCount: docs.length,
       pendingSuggestions: suggestions.filter((s) => s.status === 'pending').length,
+      activeTask: activeByProject.get(p.id) || null,
       docs,
       runs,
       suggestions
     };
   });
 
-  const activeTask = loadActiveTask();
   let currentProjectId = requestedProjectId;
   if (!currentProjectId || !cfg.projects[currentProjectId]) {
-    currentProjectId = (activeTask && cfg.projects[activeTask.projectId] ? activeTask.projectId : '')
-      || projects[0]?.id
-      || '';
+    const firstActive = activeTasks.find((t) => cfg.projects[t.projectId]);
+    currentProjectId = firstActive?.projectId || projects[0]?.id || '';
   }
+
+  const activeTask = activeByProject.get(currentProjectId) || activeTasks[0] || null;
 
   return {
     config: {
@@ -267,6 +355,7 @@ export function buildFullState(requestedProjectId = '') {
     currentProjectId,
     projects,
     activeTask,
+    activeTasks,
     hasDemoData: projects.some((p) => p.isDemo)
   };
 }

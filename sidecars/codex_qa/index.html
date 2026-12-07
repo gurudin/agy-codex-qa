@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Cache-Control" content="no-store" />
   <title>Codex QA</title>
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/styles.css" />
@@ -65,8 +66,13 @@
       </div>
     </div>
 
+    <!-- Mid-session Connection Error Banner -->
+    <div id="conn-error-bar" class="conn-error-bar hidden" role="status"></div>
+
     <!-- Main Dynamic Body: Idle (Recent Docs / In-pane Reader) OR Running (Live Progress) -->
-    <main id="aux-body" class="aux-body"></main>
+    <main id="aux-body" class="aux-body">
+      <div class="empty-state">正在连接 Codex QA 服务…</div>
+    </main>
 
     <!-- Minimal Footer -->
     <footer class="aux-footer">
@@ -76,6 +82,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script type="module" src="/app.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

@@ -1,3 +1,4 @@
+(() => {
 let state = null;
 let section = 'project'; // 'project' | 'settings'
 let activeTab = 'docs';  // 'docs' | 'runs' | 'suggestions'
@@ -88,17 +89,26 @@ function showToast(msg) {
   window._bsToast = setTimeout(() => el.classList.add('hidden'), 2400);
 }
 
+function sidecarFetch(path, options = {}) {
+  if (window.sidecar && typeof window.sidecar.fetch === 'function') {
+    return window.sidecar.fetch(path, options);
+  }
+  return fetch(path, options);
+}
+
 async function apiGet(path) {
-  const res = await fetch(path);
+  const res = await sidecarFetch(path, { method: 'GET', cache: 'no-store' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
 async function apiPost(path, body = {}) {
-  const res = await fetch(path, {
+  const res = await sidecarFetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
@@ -496,3 +506,4 @@ setInterval(() => {
     refresh();
   }
 }, 3000);
+})();

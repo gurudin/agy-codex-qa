@@ -72,11 +72,12 @@ function triggerDemoRun(projectId) {
       `${nowTimeStr()}  snapshot saved (6 files)`
     ]
   };
-  saveActiveTask(task);
+  saveActiveTask(task, proj.id);
 
   const script = [
     () => {
       task.progress = 45;
+      task.updatedAt = Date.now();
       task.steps[1].status = 'done';
       task.steps[1].rightText = 'TC-01~04';
       task.steps[2].status = 'active';
@@ -85,14 +86,17 @@ function triggerDemoRun(projectId) {
     },
     () => {
       task.progress = 68;
+      task.updatedAt = Date.now();
       task.logs.push(`${nowTimeStr()}  write tests/split-pane.test.ts`);
     },
     () => {
       task.progress = 82;
+      task.updatedAt = Date.now();
       task.logs.push(`${nowTimeStr()}  run ${cmd} ...`);
     },
     () => {
       task.progress = 94;
+      task.updatedAt = Date.now();
       task.steps[2].status = 'done';
       task.steps[2].detail = '';
       task.steps[2].rightText = '10/10 通过';
@@ -112,7 +116,7 @@ function triggerDemoRun(projectId) {
         updatedAt: '刚刚',
         type: '验收报告'
       }, `# 实时演示验证 · 验收报告\n\n> 项目：\`${proj.name}\` · 时间：${nowTimeStr()} · 状态：**0 Bug 通过（R1/2）**\n\n## 冻结基线执行\n- [x] TC-01 核心逻辑主路径验证\n- [x] TC-02 空值与异常边界保护\n- [x] TC-03 回归测试全绿\n\n## 源码边界校验\n- 校验 6 个业务源码文件，**0 次越界修改**。\n`);
-      saveActiveTask(null);
+      saveActiveTask(null, proj.id);
     }
   ];
 
@@ -124,7 +128,7 @@ function triggerDemoRun(projectId) {
       return;
     }
     fn();
-    if (loadActiveTask()) saveActiveTask(task);
+    if (loadActiveTask(proj.id)) saveActiveTask(task, proj.id);
   }, 1700);
 
   return task;
@@ -177,9 +181,9 @@ const apiHandlers = {
     const task = triggerDemoRun(data.projectId || '');
     return { ok: true, activeTask: task };
   },
-  'POST /api/demo/stop': () => {
+  'POST /api/demo/stop': (data) => {
     stopDemoTimer();
-    saveActiveTask(null);
+    saveActiveTask(null, data?.projectId || '');
     return { ok: true };
   },
   'POST /api/demo/clear': () => {
@@ -205,24 +209,24 @@ function startBsServer() {
       const method = (req.method || 'GET').toUpperCase();
 
       if (pathname === '/' && method === 'GET') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(readFileSync(join(__dirname, 'index.html'), 'utf-8'));
         return;
       }
       if ((pathname === '/bs' || pathname === '/bs/') && method === 'GET') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(readFileSync(join(__dirname, 'bs.html'), 'utf-8'));
         return;
       }
       if (pathname === '/preload.js' && method === 'GET') {
         // Standalone fallback no-op when opened outside Antigravity webview.
-        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end('document.documentElement.setAttribute("data-theme", "dark");\n');
         return;
       }
       if (STATIC_FILES[pathname] && method === 'GET') {
         const [file, contentType] = STATIC_FILES[pathname];
-        res.writeHead(200, { 'Content-Type': contentType });
+        res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-store' });
         res.end(readFileSync(join(__dirname, file), 'utf-8'));
         return;
       }
@@ -286,7 +290,14 @@ async function startSidecarIfAvailable() {
   app.page('/bs', () => readFileSync(join(__dirname, 'bs.html'), 'utf-8'));
 
   for (const [route, [file, contentType]] of Object.entries(STATIC_FILES)) {
-    app.api(route, () => new Response(readFileSync(join(__dirname, file), 'utf-8'), { contentType }), 'GET');
+    app.api(
+      route,
+      () => new Response(readFileSync(join(__dirname, file), 'utf-8'), {
+        contentType,
+        headers: { 'Cache-Control': 'no-store' }
+      }),
+      'GET'
+    );
   }
 
   for (const [key, handler] of Object.entries(apiHandlers)) {

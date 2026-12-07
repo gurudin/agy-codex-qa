@@ -865,6 +865,46 @@ button, input, select, textarea {
   line-height: 1.6;
 }
 
+.conn-error-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--qa-line);
+  background: color-mix(in srgb, var(--qa-warning) 14%, transparent);
+  color: var(--qa-fg);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.other-task-banner {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--qa-line);
+  border-radius: 9px;
+  background: var(--qa-recessed);
+  color: var(--qa-fg-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.other-task-banner:hover {
+  background: var(--qa-hover);
+  color: var(--qa-fg);
+}
+.other-task-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
 .toast {
   position: fixed;
   right: 16px;
