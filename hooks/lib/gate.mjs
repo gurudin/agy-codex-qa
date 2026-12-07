@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig, registerProject, slugifyProject } from '../../sidecars/codex_qa/store.mjs';
 import { resolveCodexBin, runCodex } from './codex.mjs';
 import {
-  businessChanges, captureBaseline, diffText, enforceBoundary, gitRoot, headCommit, takeSnapshot
+  businessChanges, captureBaseline, diffText, enforceBoundary, findGitRepos, headCommit, takeSnapshot
 } from './git.mjs';
 import { Progress } from './progress.mjs';
 import { buildFollowupPrompt, buildRound1Prompt } from './prompts.mjs';
@@ -32,13 +32,63 @@ function cont(reason) {
 }
 
 function resolveProject(input) {
-  const ws = (input.workspacePaths || [])[0] || '';
-  if (!ws) return null;
-  const root = gitRoot(ws);
-  if (!root) return null;
+  const workspaces = (input.workspacePaths || []).filter(Boolean);
+  if (!workspaces.length) return null;
+  const repos = findGitRepos(workspaces);
+  if (!repos.length) return null;
+  const primaryWs = workspaces[0];
+  const isSingleDirect = repos.length === 1 && repos[0].name === '.';
+  const projectRoot = isSingleDirect ? repos[0].root : primaryWs;
   const cfg = loadConfig();
-  const project = registerProject(basename(root), root);
-  return { ws, root, cfg, project };
+  const project = registerProject(basename(projectRoot), projectRoot);
+  return { ws: primaryWs, root: projectRoot, repos, cfg, project };
+}
+
+function captureWorkspaceBaseline(repos, patterns) {
+  if (repos.length === 1 && repos[0].name === '.') {
+    const b = captureBaseline(repos[0].root, patterns);
+    return { ...b, repos: { '.': b } };
+  }
+  const repoBaselines = {};
+  for (const r of repos) {
+    repoBaselines[r.name] = captureBaseline(r.root, patterns);
+  }
+  return { baseHead: '', dirty: {}, repos: repoBaselines };
+}
+
+function defaultWorkspaceBaseline(repos) {
+  if (repos.length === 1 && repos[0].name === '.') {
+    const b = { baseHead: headCommit(repos[0].root), dirty: {} };
+    return { ...b, repos: { '.': b } };
+  }
+  const repoBaselines = {};
+  for (const r of repos) {
+    repoBaselines[r.name] = { baseHead: headCommit(r.root), dirty: {} };
+  }
+  return { baseHead: '', dirty: {}, repos: repoBaselines };
+}
+
+function workspaceChanges(repos, baseRepos, fallbackBaseHead, fallbackBaseDirty, patterns) {
+  const byRepo = [];
+  const all = [];
+  for (const r of repos) {
+    const rb = baseRepos?.[r.name]
+      || (r.name === '.' ? { baseHead: fallbackBaseHead || '', dirty: fallbackBaseDirty || {} } : { baseHead: headCommit(r.root), dirty: {} });
+    const list = businessChanges(r.root, rb.baseHead, rb.dirty, patterns);
+    if (list.length) {
+      byRepo.push({ repo: r, baseHead: rb.baseHead, changes: list });
+      for (const c of list) {
+        all.push({
+          ...c,
+          repoName: r.name,
+          repoRoot: r.root,
+          repoRelPath: c.path,
+          path: r.name === '.' ? c.path : `${r.name}/${c.path}`
+        });
+      }
+    }
+  }
+  return { all, byRepo };
 }
 
 function summarizeTask(task) {
@@ -51,7 +101,7 @@ function summarizeTask(task) {
   ].filter(Boolean).join('\n');
 }
 
-function newTask({ conv, hash, userText, base, cfg, prev }) {
+function newTask({ conv, hash, userText, base, cfg, prev, codexRoot, codexRepo }) {
   return {
     taskId: `T${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
     conversationId: conv,
@@ -63,6 +113,9 @@ function newTask({ conv, hash, userText, base, cfg, prev }) {
     maxRounds: cfg.maxRounds || 2,
     baseHead: base.baseHead || '',
     baseDirty: base.dirty || {},
+    baseRepos: base.repos || null,
+    codexRoot: codexRoot || '',
+    codexRepo: codexRepo || '',
     threadId: '',
     testPlan: [],
     testFiles: [],
@@ -84,8 +137,8 @@ export async function runStopGate(input) {
     return skip(`termination ${input.terminationReason}`);
   }
   const ctx = resolveProject(input);
-  if (!ctx) return skip('no git workspace');
-  const { root, cfg, project } = ctx;
+  if (!ctx) return skip('no git workspace', { workspaces: input.workspacePaths || [] });
+  const { root, repos, cfg, project } = ctx;
   if (!project.enabled) return skip('gate disabled', { project: project.id });
 
   const conv = input.conversationId || 'unknown';
@@ -107,22 +160,44 @@ export async function runStopGate(input) {
     const baseline = loadBaseline(project.id, conv);
     const base = baseline && baseline.inputHash === hash
       ? baseline
-      : { baseHead: headCommit(root), dirty: {} };
-    const changes = businessChanges(root, base.baseHead, base.dirty, patterns);
-    if (!changes.length) return skip('no business code changes');
-    task = newTask({ conv, hash, userText, base, cfg, prev: task });
+      : defaultWorkspaceBaseline(repos);
+    const { all, byRepo } = workspaceChanges(repos, base.repos, base.baseHead, base.dirty, patterns);
+    if (!all.length) return skip('no business code changes', { project: project.id });
+    const singleChangedRepo = byRepo.length === 1 ? byRepo[0].repo : null;
+    const codexRoot = singleChangedRepo ? singleChangedRepo.root : root;
+    const codexRepo = singleChangedRepo ? singleChangedRepo.name : '';
+    task = newTask({ conv, hash, userText, base, cfg, prev: task, codexRoot, codexRepo });
   } else if (task.inputHash !== hash && userText) {
     // The user replied while a fix was in progress: same task, extra requirement.
     task.requirements.push(userText);
     task.inputHash = hash;
   }
 
-  return runRound({ task, project, root, cfg, patterns, entries, lastResp });
+  return runRound({ task, project, root, repos, cfg, patterns, entries, lastResp });
 }
 
-async function runRound({ task, project, root, cfg, patterns, entries, lastResp }) {
+async function runRound({ task, project, root, repos, cfg, patterns, entries, lastResp }) {
   const round = task.round + 1;
-  const changes = businessChanges(root, task.baseHead, task.baseDirty, patterns);
+  const { all, byRepo } = workspaceChanges(repos, task.baseRepos, task.baseHead, task.baseDirty, patterns);
+  const codexRoot = task.codexRoot || (byRepo.length === 1 ? byRepo[0].repo.root : root);
+  const codexRepo = task.codexRepo || (byRepo.length === 1 ? byRepo[0].repo.name : '');
+  const singleScoped = Boolean(codexRepo && codexRepo !== '.' && byRepo.length === 1 && byRepo[0].repo.name === codexRepo);
+
+  const promptChanges = singleScoped
+    ? byRepo[0].changes
+    : all.map((c) => ({ path: c.path, hash: c.hash, status: c.status }));
+
+  const promptBaseHead = singleScoped
+    ? byRepo[0].baseHead
+    : (repos.length === 1 && repos[0].name === '.' ? task.baseHead : '');
+
+  const promptDiff = singleScoped
+    ? diffText(byRepo[0].repo.root, byRepo[0].baseHead, byRepo[0].changes)
+    : byRepo.map(({ repo, baseHead, changes: list }) => {
+      const text = diffText(repo.root, baseHead, list);
+      return repo.name === '.' ? text : `# Sub-repository: ${repo.name}\n${text}`;
+    }).join('\n\n');
+
   const disputes = extractDisputes(entries, task.transcriptLine);
   if (disputes.length) {
     const byId = new Map((task.disputes || []).map((d) => [d.bugId, d]));
@@ -143,10 +218,11 @@ async function runRound({ task, project, root, cfg, patterns, entries, lastResp 
   });
 
   try {
-    const snap = takeSnapshot(root);
-    progress.step('snapshot', { status: 'done', rightText: `${Object.keys(snap.blobs).length} 文件` });
+    const snaps = repos.map((repo) => ({ repo, snap: takeSnapshot(repo.root) }));
+    const totalDirty = snaps.reduce((sum, s) => sum + Object.keys(s.snap.blobs).length, 0);
+    progress.step('snapshot', { status: 'done', rightText: `${totalDirty} 文件` });
     progress.step('baseline', { status: 'active' });
-    progress.log(`snapshot saved (${Object.keys(snap.blobs).length} dirty files) · ${changes.length} business changes`);
+    progress.log(`snapshot saved (${totalDirty} dirty files across ${repos.length} repo${repos.length > 1 ? 's' : ''}) · ${all.length} business changes`);
     progress.set(14);
     progress.flush(true);
 
@@ -155,12 +231,12 @@ async function runRound({ task, project, root, cfg, patterns, entries, lastResp 
     const prompt = round === 1
       ? buildRound1Prompt({
         projectName: project.name,
-        root,
+        root: codexRoot,
         requirements: task.requirements,
         agentSummary,
-        changes,
-        diff: diffText(root, task.baseHead, changes),
-        baseHead: task.baseHead,
+        changes: promptChanges,
+        diff: promptDiff,
+        baseHead: promptBaseHead,
         testPatterns: patterns,
         testCommand: project.testCommand || '',
         maxRounds: task.maxRounds,
@@ -172,7 +248,7 @@ async function runRound({ task, project, root, cfg, patterns, entries, lastResp 
         openBugs: openBugs(task),
         disputes: task.disputes || [],
         agentSummary,
-        changes,
+        changes: promptChanges,
         testCommand: project.testCommand || ''
       });
 
@@ -182,12 +258,12 @@ async function runRound({ task, project, root, cfg, patterns, entries, lastResp 
     });
     progress.step('codex', { status: 'active' });
     progress.set(22);
-    progress.log(useResume ? `codex resume ${task.threadId.slice(0, 8)}` : 'codex exec (new thread)');
+    progress.log(useResume ? `codex resume ${task.threadId.slice(0, 8)}` : `codex exec (${codexRepo && codexRepo !== '.' ? codexRepo : 'new thread'})`);
     progress.flush(true);
 
     const run = await runCodex({
       bin,
-      root,
+      root: codexRoot,
       prompt,
       schemaPath: SCHEMA_PATH,
       outFile: join(tmpdir(), `codex-qa-${task.taskId}-r${round}.json`),
@@ -200,7 +276,17 @@ async function runRound({ task, project, root, cfg, patterns, entries, lastResp 
 
     progress.step('codex', { status: 'done', detail: '' });
     progress.step('archive', { status: 'active' });
-    const guard = enforceBoundary(root, snap, patterns);
+    const guard = { restored: [], deleted: [], headReset: false, testFiles: [], violations: [] };
+    for (const { repo, snap } of snaps) {
+      const g = enforceBoundary(repo.root, snap, patterns);
+      const prefix = repo.name === '.' || repo.root === codexRoot ? '' : `${repo.name}/`;
+      guard.restored.push(...g.restored.map((p) => prefix + p));
+      guard.deleted.push(...g.deleted.map((p) => prefix + p));
+      guard.testFiles.push(...g.testFiles.map((p) => prefix + p));
+      guard.violations.push(...g.violations.map((p) => prefix + p));
+      if (g.headReset) guard.headReset = true;
+    }
+    guard.testFiles = [...new Set(guard.testFiles)].sort();
     if (guard.violations.length || guard.headReset) {
       progress.log(`source guard: restored ${guard.violations.length} file(s)${guard.headReset ? ', reset HEAD' : ''}`);
       log('stop', 'boundary violation rolled back', guard);
@@ -280,10 +366,10 @@ export function runBaseline(input) {
   if (existing && existing.inputHash === hash) return {};
   saveBaseline(ctx.project.id, conv, {
     inputHash: hash,
-    ...captureBaseline(ctx.root, ctx.cfg.testFilePatterns),
+    ...captureWorkspaceBaseline(ctx.repos, ctx.cfg.testFilePatterns),
     capturedAt: new Date().toISOString()
   });
-  log('baseline', 'captured', { project: ctx.project.id, conv });
+  log('baseline', 'captured', { project: ctx.project.id, conv, repos: ctx.repos.map((r) => r.name) });
   return {};
 }
 

@@ -1,7 +1,16 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative } from 'node:path';
 import { isBusinessFile, isTestFile } from './whitelist.mjs';
+
+const SKIP_DIRS = new Set([
+  'node_modules', '.git', 'build', 'dist', 'out', 'target',
+  '.gradle', 'Pods', 'DerivedData', 'vendor', '.venv', 'venv', '__pycache__'
+]);
+
+function realpathSafe(p) {
+  try { return realpathSync(p); } catch { return p; }
+}
 
 /** Git's well-known empty tree, used as the base for repos without commits. */
 export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -37,6 +46,53 @@ export function gitRoot(dir) {
   if (!dir) return '';
   const out = tryGit(dir, ['rev-parse', '--show-toplevel']);
   return out ? out.trim() : '';
+}
+
+/**
+ * Discover git repositories for Antigravity workspacePaths.
+ * Supports both single-repo workspaces and multi-repo parent folders
+ * (e.g. `ai-live/` containing `live_glasses/` and `starflow_ios/`).
+ */
+export function findGitRepos(workspacePaths = []) {
+  const seen = new Set();
+  const repos = [];
+  const add = (name, root) => {
+    const key = realpathSafe(root);
+    if (seen.has(key)) return;
+    seen.add(key);
+    repos.push({ name, root });
+  };
+
+  const scanChildren = (baseDir, dir, depth) => {
+    if (depth > 2) return;
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      if (ent.name.startsWith('.') || SKIP_DIRS.has(ent.name)) continue;
+      const child = join(dir, ent.name);
+      if (existsSync(join(child, '.git'))) {
+        const childRoot = gitRoot(child);
+        if (childRoot) {
+          const rel = relative(baseDir, childRoot).replace(/\\/g, '/');
+          add(rel || basename(childRoot), childRoot);
+          continue;
+        }
+      }
+      if (depth < 2) scanChildren(baseDir, child, depth + 1);
+    }
+  };
+
+  const valid = (workspacePaths || []).filter(Boolean);
+  for (const ws of valid) {
+    const direct = gitRoot(ws);
+    if (direct) {
+      add(valid.length === 1 ? '.' : basename(direct), direct);
+    } else {
+      scanChildren(ws, ws, 1);
+    }
+  }
+  return repos.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function headCommit(root) {

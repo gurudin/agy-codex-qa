@@ -10,6 +10,7 @@ const PROJECTS_DIR = join(HUB_DIR, 'projects');
 export const DEFAULT_TEST_PATTERNS = [
   'tests/**',
   'test/**',
+  'androidTest/**',
   '__tests__/**',
   'spec/**',
   'specs/**',
@@ -21,6 +22,10 @@ export const DEFAULT_TEST_PATTERNS = [
   '*Test.java',
   '*Tests.java',
   '*Test.kt',
+  '*Tests.kt',
+  '*Test.swift',
+  '*Tests.swift',
+  '*Tests.m',
   '*Tests.cs',
   '*_test.rs',
   '*_spec.rb',
@@ -300,7 +305,8 @@ export function updateGlobalSettings(patch = {}) {
 export function registerProject(name, projectPath = '') {
   const cfg = loadConfig();
   const id = slugifyProject(name || projectPath);
-  if (!cfg.projects[id]) {
+  const existing = cfg.projects[id];
+  if (!existing) {
     cfg.projects[id] = {
       id,
       name: name || basename(projectPath) || id,
@@ -309,6 +315,17 @@ export function registerProject(name, projectPath = '') {
       testCommand: '',
       createdAt: new Date().toISOString()
     };
+    saveConfig(cfg);
+    ensureDir(join(projectDir(id), 'docs'));
+  } else if (projectPath && (existing.isDemo || !existing.path)) {
+    const wasDemo = Boolean(existing.isDemo);
+    existing.path = projectPath;
+    if (name) existing.name = name;
+    if (wasDemo) {
+      delete existing.isDemo;
+      existing.testCommand = '';
+    }
+    cfg.projects[id] = existing;
     saveConfig(cfg);
     ensureDir(join(projectDir(id), 'docs'));
   }
