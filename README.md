@@ -36,6 +36,7 @@ Registered in [`hooks.json`](hooks.json):
 | :--- | :--- | :--- |
 | `Stop` | `hooks/stop-gate.mjs` | When the agent finishes a turn that changed business code, run Codex QA and block / report based on the verdict. |
 | `PreInvocation` | `hooks/pre-invocation.mjs` | Record the repo baseline when a user turn starts, so only changes made during the turn are verified (commits included). |
+| `PostInvocation` | `hooks/post-invocation.mjs` | Show an inline chat handoff notice (`点击查看进度`) right before `Stop` launches Codex. |
 | `PreToolUse` | `hooks/guard-tests.mjs` | Deny the developer agent writing whitelisted test files (tests belong to Codex). |
 
 Stop-hook flow:

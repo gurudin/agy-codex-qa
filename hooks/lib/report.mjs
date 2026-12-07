@@ -245,3 +245,41 @@ export function errorReason(taskOrMessage, url = '') {
 
 ${feedbackBlock(task, url)}`;
 }
+
+/** Inline chat notice shown right before the Stop hook launches Codex. */
+export function handoffMarkdown(round, maxRounds, projectName = '') {
+  const phase = round > 1
+    ? '修复已完成，已移交给 **Codex** 进行复验'
+    : '开发功能已完成，已移交给 **Codex** 做验收';
+  const scope = projectName ? `（\`${projectName}\` · \`R${round}/${maxRounds}\`）` : `（\`R${round}/${maxRounds}\`）`;
+  return `⏳ ${phase}${scope}，[点击查看进度](sidecar://agy-codex-qa/codex_qa/)`;
+}
+
+/** Inline chat notice shown right after Codex finishes a round and hands control back to Gemini. */
+export function handbackMarkdown(task, openList = [], url = '') {
+  const { found, fixed, remaining } = bugStats(task);
+  const roundTag = `\`R${task.round}/${task.maxRounds}\``;
+  const link = url ? ` · [查看报告](${url})` : '';
+
+  if (task.status === 'awaiting_fix') {
+    const preview = (openList || [])
+      .slice(0, 3)
+      .map((b) => `\`${b.id}\` ${oneLine(b.title, 48)}`)
+      .join('；');
+    const more = (openList || []).length > 3 ? ` 等 ${openList.length} 项` : '';
+    const detail = preview ? `（${preview}${more}）` : '';
+    return `🔴 **Codex 验收未通过（${roundTag}）**，发现 \`${openList.length || remaining}\` 个问题${detail}，已打回给 **Gemini** 修复${link}`;
+  }
+
+  if (task.status === 'escalated') {
+    return `⚠️ **Codex 复验仍未收敛（${roundTag}）**（发现 \`${found}\` · 修复 \`${fixed}\` · 遗留 \`${remaining}\`），已触发熔断，交由 **Gemini** 汇总等待你裁决${link}`;
+  }
+
+  if (task.status === 'passed') {
+    const sugCount = (task.suggestions || []).length;
+    const sugNote = sugCount ? ` · 建议 \`${sugCount}\`` : '';
+    return `✅ **Codex 验收通过（${roundTag}）**（发现 \`${found}\` · 修复 \`${fixed}\` · 遗留 \`${remaining}\`${sugNote}），已交回 **Gemini** 输出最终验收反馈${link}`;
+  }
+
+  return `❌ **Codex 未能完成验收（${roundTag}）**（原因：\`${oneLine(task.error || '未知错误', 80)}\`），已放行并交由 **Gemini** 说明${link}`;
+}

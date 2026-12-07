@@ -17,6 +17,15 @@
       }
     ]
   },
+  "agy-codex-qa-handoff-notice": {
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/post-invocation.mjs",
+        "timeout": 15
+      }
+    ]
+  },
   "agy-codex-qa-test-guard": {
     "PreToolUse": [
       {

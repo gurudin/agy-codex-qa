@@ -38,16 +38,36 @@ function toolCallsOf(step) {
   return step.tool_calls || step.toolCalls || [];
 }
 
+export function hasToolCalls(step) {
+  return toolCallsOf(step).length > 0;
+}
+
 export function plannerResponses(entries, afterLine = 0) {
   return entries.filter((e) => e.line > afterLine && isPlannerResponse(e.step));
 }
 
-export function lastPlannerResponse(entries) {
+export function lastPlannerEntry(entries) {
   const list = plannerResponses(entries);
   for (let i = list.length - 1; i >= 0; i--) {
-    if (String(list[i].step.content || '').trim() || toolCallsOf(list[i].step).length) return list[i].step;
+    if (String(list[i].step.content || '').trim() || toolCallsOf(list[i].step).length) return list[i];
   }
   return null;
+}
+
+/**
+ * True only when the newest transcript step is a model reply with no tool calls
+ * (i.e. the agent is about to finish its turn and enter the Stop hook).
+ */
+export function isFinalPlannerEntry(entries) {
+  if (!entries.length) return null;
+  const last = entries[entries.length - 1];
+  if (!isPlannerResponse(last.step)) return null;
+  if (hasToolCalls(last.step)) return null;
+  return last;
+}
+
+export function lastPlannerResponse(entries) {
+  return lastPlannerEntry(entries)?.step || null;
 }
 
 /** All user inputs in the transcript (newest last). */
