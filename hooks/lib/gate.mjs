@@ -296,24 +296,35 @@ const PATH_KEY_RE = /(path|file)/i;
 export function runTestGuard(input) {
   const call = input.toolCall || {};
   const name = String(call.name || '');
-  if (!name || READ_ONLY_TOOL_RE.test(name) || name === 'run_command') return {};
+  if (!name || READ_ONLY_TOOL_RE.test(name)) return { decision: 'allow' };
+  if (name === 'run_command') return { decision: 'ask' };
   const args = call.args || {};
   const paths = Object.entries(args)
     .filter(([k, v]) => PATH_KEY_RE.test(k) && typeof v === 'string' && v.trim())
     .map(([, v]) => v.trim());
-  if (!paths.length) return {};
+  if (!paths.length) return { decision: 'allow' };
 
   const cfg = loadConfig();
-  for (const ws of input.workspacePaths || []) {
-    const projectId = slugifyProject(basename(ws));
-    const project = cfg.projects[projectId];
-    const enabled = project ? project.enabled : cfg.newProjectDefaultEnabled;
-    if (!enabled) continue;
-    for (const p of paths) {
-      const abs = isAbsolute(p) ? p : resolve(input.cwd || ws, p);
+  const workspaces = input.workspacePaths || [];
+  const artifactDir = input.artifactDirectoryPath || '';
+  const isInside = (root, target) => {
+    if (!root) return false;
+    const rel = relative(root, target);
+    return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  };
+
+  let outsideAllowed = false;
+  for (const p of paths) {
+    const abs = isAbsolute(p) ? p : resolve(input.cwd || workspaces[0] || '', p);
+    let inWorkspace = false;
+    for (const ws of workspaces) {
+      if (!isInside(ws, abs)) continue;
+      inWorkspace = true;
       const rel = relative(ws, abs);
-      if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
-      if (isTestFile(rel, cfg.testFilePatterns)) {
+      const projectId = slugifyProject(basename(ws));
+      const project = cfg.projects[projectId];
+      const enabled = project ? project.enabled : cfg.newProjectDefaultEnabled;
+      if (enabled && isTestFile(rel, cfg.testFilePatterns)) {
         log('guard', 'deny test file write', { tool: name, file: rel });
         return {
           decision: 'deny',
@@ -321,6 +332,9 @@ export function runTestGuard(input) {
         };
       }
     }
+    if (!inWorkspace && !isInside(artifactDir, abs)) {
+      outsideAllowed = true;
+    }
   }
-  return {};
+  return { decision: outsideAllowed ? 'ask' : 'allow' };
 }

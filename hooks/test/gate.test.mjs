@@ -254,7 +254,9 @@ test('guard blocks the agent from writing test files', () => {
   const t = setup();
   const deny = t.guard({ name: 'write_file', args: { Path: join(t.repo, 'tests', 'app.test.js') } });
   assert.equal(deny.decision, 'deny');
-  assert.deepEqual(t.guard({ name: 'edit_file', args: { Path: join(t.repo, 'src', 'app.js') } }), {});
-  assert.deepEqual(t.guard({ name: 'view_file', args: { Path: join(t.repo, 'tests', 'app.test.js') } }), {});
+  assert.deepEqual(t.guard({ name: 'edit_file', args: { Path: join(t.repo, 'src', 'app.js') } }), { decision: 'allow' });
+  assert.deepEqual(t.guard({ name: 'view_file', args: { Path: join(t.repo, 'tests', 'app.test.js') } }), { decision: 'allow' });
   assert.equal(t.guard({ name: 'edit_file', args: { TargetFile: 'pkg/foo_test.go' } }).decision, 'deny');
+  assert.deepEqual(t.guard({ name: 'write_file', args: { Path: '/tmp/outside-workspace.js' } }), { decision: 'ask' });
+  assert.deepEqual(t.guard({ name: 'run_command', args: { CommandLine: 'ls' } }), { decision: 'ask' });
 });

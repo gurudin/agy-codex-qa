@@ -4,11 +4,11 @@ import { runTestGuard } from './lib/gate.mjs';
 import { emit, log, readStdin } from './lib/util.mjs';
 
 const input = await readStdin();
-let result = {};
+let result = { decision: 'ask' };
 try {
   result = runTestGuard(input);
 } catch (err) {
-  log('guard', 'crash (ignored)', { error: String(err?.stack || err) });
-  result = {};
+  log('guard', 'crash (fallback ask)', { error: String(err?.stack || err) });
+  result = { decision: 'ask' };
 }
 emit(result);
