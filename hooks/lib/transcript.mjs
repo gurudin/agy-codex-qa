@@ -4,7 +4,8 @@ import { isBusinessFile } from './whitelist.mjs';
 
 const ASK_TOOL_RE = /^(ask_question|ask_user|request_user_input|notify_user)$/i;
 const WAIT_MARKER_RE = /\[QA:WAIT_USER\]/i;
-const SKIP_QA_RE = /(?:\[(?:skip|no)[-_ ]?qa\]|\/skip[-_ ]?qa\b|(?:跳过|不用|不要|无需|免去|别走|不走)\s*(?:codex\s*)?(?:qa|验收|审计|审查|复验))/i;
+const SKIP_QA_RE = /(?:\[(?:skip|no)[-_ ]?qa\]|\/skip[-_ ]?qa\b|(?:跳过|不用|不要|无需|免去|别走|不走)\s*(?:codex\s*)?(?:qa|验收|审计|审查|复验))/gi;
+const SKIP_NEGATION_RE = /(?:(?:不要|别|不能|不可|不得|禁止|切勿|请勿|勿|并非|不是|不准)(?:\s*(?:使用|加|带|走))?|do\s+not|don't|never|not\s+to)\s*$/i;
 const DISPUTE_RE = /\[QA:DISPUTE\s+([A-Za-z0-9_-]+)\]\s*([^\n]+)/gi;
 const QUESTION_HINT_RE = /(请确认|确认一下|你选|选哪|哪个方案|哪种|要不要|是否需要|是否要|你更倾向|你希望|可以吗|行吗|好吗|告诉我|which option|should i|would you like|do you want|please confirm|let me know)/i;
 const CONFIRM_CLOSE_RE = /(?:请确认|确认这|确认上述|确认以上|确认后|回复.{0,12}后|你选|告诉我|是否符合|confirm\b|let me know)/i;
@@ -121,19 +122,21 @@ function isPureHandoffEcho(step) {
   return lines.length === 1 && PURE_HANDOFF_LINE_RE.test(lines[0]);
 }
 
+/** Line number of the newest USER_INPUT entry in the transcript (0 if none). */
+export function lastUserInputLine(entries) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].step?.type === 'USER_INPUT') return entries[i].line;
+  }
+  return 0;
+}
+
 /**
  * Return the newest substantive planner response in the current user turn,
  * skipping only a standalone 1-line forced handoff echo so Codex still receives
  * Gemini's actual summary without crossing earlier turn boundaries.
  */
 export function lastSubstantivePlannerResponse(entries) {
-  let lastUserLine = 0;
-  for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i].step?.type === 'USER_INPUT') {
-      lastUserLine = entries[i].line;
-      break;
-    }
-  }
+  const lastUserLine = lastUserInputLine(entries);
   const list = plannerResponses(entries, lastUserLine);
   let fallback = null;
   for (let i = list.length - 1; i >= 0; i--) {
@@ -200,9 +203,15 @@ export function isAskingUser(step) {
   return /[?？]/.test(recent) && CONFIRM_CLOSE_RE.test(lastLine);
 }
 
-/** True when the user explicitly asked to skip QA for this turn. */
+/** True when the user explicitly asked to skip QA for this turn (respecting negation). */
 export function hasExplicitSkipRequest(userText) {
-  return SKIP_QA_RE.test(String(userText || ''));
+  const text = String(userText || '');
+  for (const m of text.matchAll(SKIP_QA_RE)) {
+    const prefix = text.slice(Math.max(0, m.index - 20), m.index);
+    if (SKIP_NEGATION_RE.test(prefix)) continue;
+    return true;
+  }
+  return false;
 }
 
 function unquoteArg(val) {
@@ -243,12 +252,30 @@ function tokenizeSimple(segment) {
   return tokens;
 }
 
+function hasFindWriteFlag(args) {
+  return args.some((t) => /^(?:-delete|-exec|-execdir|-ok|-okdir|-fprint0?|-fprintf|-fls|-x|-X|--exec|--exec-batch)$/.test(t));
+}
+
+function hasCurlWriteFlag(args) {
+  return args.some((t) => (
+    /^(?:-o|-O|-J|-D|-c|--output|--remote-name|--remote-name-all|--remote-header-name|--dump-header|--cookie-jar|--trace|--trace-ascii)$/.test(t)
+    || /^--(?:output|dump-header|cookie-jar|trace|trace-ascii)=/.test(t)
+    || /^-[a-zA-Z]*[oOJDc]/.test(t)
+  ));
+}
+
+function hasFormatterFixFlag(args) {
+  return args.some((t) => /^(?:--fix|--fix-type|--write|-w|-o|--output-file|-u|--updateSnapshot)$/.test(t)
+    || /^--(?:fix-type|output-file)=/.test(t));
+}
+
 function isNonAuthoringSegment(segment) {
   const trimmed = segment.trim();
   if (!trimmed) return true;
   if (/(?:^|[^0-9&])>>?\s*(?!\/dev\/null\b|&[0-9])/.test(trimmed)) return false;
   if (/<<|\btee\b/.test(trimmed)) return false;
-  if (/\b(?:sed|perl)\b[^\n]*\s-[a-zA-Z]*i\b/.test(trimmed)) return false;
+  if (/\b(?:sed|perl)\b[^\n]*\s(?:-[a-zA-Z]*i\b|--in-place\b)/.test(trimmed)) return false;
+  if (/\bg?awk\b[^\n]*\s-i\s*inplace\b/.test(trimmed)) return false;
 
   const tokens = tokenizeSimple(trimmed);
   let i = 0;
@@ -273,6 +300,15 @@ function isNonAuthoringSegment(segment) {
     }
     return true;
   }
+  if (bin === 'find' || bin === 'fd') {
+    return !hasFindWriteFlag(rest);
+  }
+  if (bin === 'curl') {
+    return !hasCurlWriteFlag(rest);
+  }
+  if (bin === 'eslint' || bin === 'prettier') {
+    return !hasFormatterFixFlag(rest);
+  }
   if (bin === 'node') {
     return rest.length > 0 && /^(--check|--test|-v|--version)$/.test(rest[0]);
   }
@@ -284,7 +320,7 @@ function isNonAuthoringSegment(segment) {
     return /^(?:test|ls|list|outdated|audit|ci|install|version|--version|-v|check|build|lint|typecheck)$/i.test(rest[0]);
   }
   if (bin === 'npx') {
-    return rest.length > 0 && /^(tsc|eslint|vitest|jest|prettier)$/i.test(basename(rest[0])) && !rest.includes('--write');
+    return rest.length > 0 && /^(tsc|eslint|vitest|jest|prettier)$/i.test(basename(rest[0])) && !hasFormatterFixFlag(rest.slice(1));
   }
   if (bin === 'go') {
     return rest.length > 0 && /^(test|build|vet|version|env|list)$/i.test(rest[0]);

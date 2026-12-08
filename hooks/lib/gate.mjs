@@ -15,7 +15,7 @@ import {
   TERMINAL, inputHash, loadBaseline, loadTask, saveBaseline, saveTask
 } from './state.mjs';
 import {
-  extractDisputes, hasExplicitSkipRequest, hasHandoffNotice, isAskingUser, isFinalPlannerEntry, lastPlannerResponse, lastSubstantivePlannerResponse, lineCount, readTranscript, turnActivity, userInputs
+  extractDisputes, hasExplicitSkipRequest, hasHandoffNotice, isAskingUser, isFinalPlannerEntry, lastPlannerResponse, lastSubstantivePlannerResponse, lastUserInputLine, lineCount, readTranscript, turnActivity, userInputs
 } from './transcript.mjs';
 import { log, oneLine } from './util.mjs';
 import { isTestFile } from './whitelist.mjs';
@@ -101,11 +101,19 @@ function summarizeTask(task) {
   ].filter(Boolean).join('\n');
 }
 
-function newTask({ conv, hash, userText, base, cfg, prev, codexRoot, codexRepo }) {
+function isSameTurn(record, hash, userLine) {
+  if (!record || record.inputHash !== hash) return false;
+  const savedLine = record.userInputLine || 0;
+  if (savedLine > 0 && userLine > 0) return savedLine === userLine;
+  return true;
+}
+
+function newTask({ conv, hash, userLine, userText, base, cfg, prev, codexRoot, codexRepo }) {
   return {
     taskId: `T${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
     conversationId: conv,
     inputHash: hash,
+    userInputLine: userLine || 0,
     title: oneLine(userText || '未命名任务', 40),
     requirements: userText ? [userText] : [],
     status: 'new',
@@ -151,19 +159,21 @@ export async function runStopGate(input) {
     return skip('explicit user skip request', { project: project.id });
   }
   const hash = inputHash(userText);
+  const userLine = lastUserInputLine(entries);
   const patterns = cfg.testFilePatterns;
   const latestResp = lastPlannerResponse(entries);
   const lastResp = lastSubstantivePlannerResponse(entries);
 
   let task = loadTask(project.id, conv);
-  if (task && TERMINAL.has(task.status) && task.inputHash === hash) {
+  const sameTurnTask = isSameTurn(task, hash, userLine);
+  if (sameTurnTask && TERMINAL.has(task.status)) {
     return skip(`task ${task.taskId} already ${task.status}`);
   }
   if (cfg.skipWhenAskingUser && (isAskingUser(latestResp) || isAskingUser(lastResp))) {
     return skip('agent is asking the user');
   }
 
-  const isActiveSameTurnTask = Boolean(task && !TERMINAL.has(task.status) && task.inputHash === hash);
+  const isActiveSameTurnTask = Boolean(sameTurnTask && !TERMINAL.has(task.status));
   if (!isActiveSameTurnTask) {
     const activity = turnActivity(entries, {
       workspaces: input.workspacePaths || [],
@@ -174,7 +184,7 @@ export async function runStopGate(input) {
       return skip('non-authoring turn (git/build/read-only)', { project: project.id });
     }
     const baseline = loadBaseline(project.id, conv);
-    const base = baseline && baseline.inputHash === hash
+    const base = isSameTurn(baseline, hash, userLine)
       ? baseline
       : defaultWorkspaceBaseline(repos);
     const { all, byRepo } = workspaceChanges(repos, base.repos, base.baseHead, base.dirty, patterns);
@@ -182,7 +192,7 @@ export async function runStopGate(input) {
     const singleChangedRepo = byRepo.length === 1 ? byRepo[0].repo : null;
     const codexRoot = singleChangedRepo ? singleChangedRepo.root : root;
     const codexRepo = singleChangedRepo ? singleChangedRepo.name : '';
-    task = newTask({ conv, hash, userText, base, cfg, prev: task, codexRoot, codexRepo });
+    task = newTask({ conv, hash, userLine, userText, base, cfg, prev: task, codexRoot, codexRepo });
   }
 
   return runRound({ task, project, root, repos, cfg, patterns, entries, lastResp });
@@ -374,12 +384,15 @@ export function runBaseline(input) {
   if (!ctx || !ctx.project.enabled) return {};
   const conv = input.conversationId || 'unknown';
   const userText = String(input.lastUserInput || '').trim();
-  if (!userText && !userInputs(readTranscript(input.transcriptPath)).length) return {};
+  const entries = readTranscript(input.transcriptPath);
+  if (!userText && !userInputs(entries).length) return {};
   const hash = inputHash(userText);
+  const userLine = lastUserInputLine(entries);
   const existing = loadBaseline(ctx.project.id, conv);
-  if (!existing || existing.inputHash !== hash) {
+  if (!isSameTurn(existing, hash, userLine)) {
     saveBaseline(ctx.project.id, conv, {
       inputHash: hash,
+      userInputLine: userLine,
       ...captureWorkspaceBaseline(ctx.repos, ctx.cfg.testFilePatterns),
       capturedAt: new Date().toISOString()
     });
@@ -416,11 +429,13 @@ export function runPostInvocationNotice(input) {
   const { repos, cfg, project } = ctx;
   const conv = input.conversationId || 'unknown';
   const hash = inputHash(userText);
+  const userLine = lastUserInputLine(entries);
   const task = loadTask(project.id, conv);
-  if (task && TERMINAL.has(task.status) && task.inputHash === hash) return {};
+  const sameTurnTask = isSameTurn(task, hash, userLine);
+  if (sameTurnTask && TERMINAL.has(task.status)) return {};
   if (cfg.skipWhenAskingUser && isAskingUser(finalEntry.step)) return {};
 
-  const isFirstRound = !task || TERMINAL.has(task.status) || task.inputHash !== hash;
+  const isFirstRound = !sameTurnTask || TERMINAL.has(task.status);
   let nextRound = 1;
   let maxRounds = cfg.maxRounds || 2;
   let baseline = null;
@@ -432,7 +447,7 @@ export function runPostInvocationNotice(input) {
     });
     if (activity.isPureNonAuthoringTurn) return {};
     baseline = loadBaseline(project.id, conv);
-    const base = baseline && baseline.inputHash === hash
+    const base = isSameTurn(baseline, hash, userLine)
       ? baseline
       : defaultWorkspaceBaseline(repos);
     const { all } = workspaceChanges(repos, base.repos, base.baseHead, base.dirty, cfg.testFilePatterns);
@@ -447,15 +462,15 @@ export function runPostInvocationNotice(input) {
     return {};
   }
 
-  const promptKey = `${hash}:R${nextRound}`;
+  const promptKey = `${hash}:${userLine}:R${nextRound}`;
   if (isFirstRound) {
     if (baseline?.handoffPrompted === promptKey) {
       log('handoff', 'already prompted', { project: project.id, round: nextRound });
       return {};
     }
-    const baseToSave = baseline && baseline.inputHash === hash
-      ? { ...baseline, handoffPrompted: promptKey }
-      : { inputHash: hash, ...defaultWorkspaceBaseline(repos), handoffPrompted: promptKey, capturedAt: new Date().toISOString() };
+    const baseToSave = isSameTurn(baseline, hash, userLine)
+      ? { ...baseline, userInputLine: userLine || baseline.userInputLine || 0, handoffPrompted: promptKey }
+      : { inputHash: hash, userInputLine: userLine, ...defaultWorkspaceBaseline(repos), handoffPrompted: promptKey, capturedAt: new Date().toISOString() };
     saveBaseline(project.id, conv, baseToSave);
   } else {
     if (task.handoffPrompted === promptKey) {

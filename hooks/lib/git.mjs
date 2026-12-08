@@ -95,7 +95,11 @@ export function findGitRepos(workspacePaths = []) {
   return repos.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-const NON_AUTHORING_REFLOG_RE = /^(?:checkout:|reset:|clone:|rebase\b|pull\b|merge\b[^:]*:\s*Fast-forward|cherry-pick:|revert:)/i;
+const REBASE_REFLOG_RE = /^(?:rebase\b|pull\b[^:]*--rebase\b|pull\b[^:]*\((?:start|pick|reword|edit|squash|fixup|continue|finish)\):)/i;
+const REBASE_START_RE = /\(start\):/i;
+const REBASE_PICK_RE = /\((?:pick|reword|edit|squash|fixup|continue)\):/i;
+const NON_REBASE_JUMP_RE = /^(?:checkout:|reset:|clone:|pull\b|merge\b[^:]*:\s*Fast-forward|cherry-pick:|revert:)/i;
+const AUTHORED_COMMIT_RE = /^commit(?:\s|\(|:)/i;
 
 export function headCommit(root) {
   const out = tryGit(root, ['rev-parse', '--verify', '-q', 'HEAD']);
@@ -112,12 +116,24 @@ function isAncestor(root, older, newer) {
   return tryGit(root, ['merge-base', '--is-ancestor', older, newer]) !== null;
 }
 
+function countPriorAuthoredCommits(steps, startIdx) {
+  let count = 0;
+  for (let j = startIdx + 1; j < steps.length; j++) {
+    const subj = steps[j].subject;
+    if (REBASE_REFLOG_RE.test(subj) || NON_REBASE_JUMP_RE.test(subj)) break;
+    if (AUTHORED_COMMIT_RE.test(subj)) count++;
+  }
+  return count;
+}
+
 /**
  * Determine the effective base commit to diff against.
  * If HEAD moved due to a non-authoring git operation (branch switch/checkout,
- * reset, or fast-forward pull/merge), anchor the diff at the commit landed on
- * by the latest such operation so historical branch differences are not treated
- * as business code authored in this turn.
+ * reset, fast-forward pull/merge, or an external-only rebase), anchor the diff
+ * at the landed commit so unrelated history is excluded. If the developer
+ * authored and committed code in this turn before rebasing, anchor at the
+ * upstream rebase base (or the replayed commit just before this turn's commits)
+ * so this turn's changes are retained while upstream files are excluded.
  */
 function effectiveDiffBase(root, baseHead, baseBranch = '') {
   if (!baseHead) return { diffBase: '', headJumped: false };
@@ -127,6 +143,7 @@ function effectiveDiffBase(root, baseHead, baseBranch = '') {
   const raw = tryGit(root, ['reflog', '-n', '50', '--format=%H%x09%gs', 'HEAD']);
   if (raw) {
     const lines = raw.trim().split('\n').filter(Boolean);
+    const steps = [];
     let foundBase = false;
     for (const line of lines) {
       const tab = line.indexOf('\t');
@@ -137,7 +154,39 @@ function effectiveDiffBase(root, baseHead, baseBranch = '') {
         foundBase = true;
         break;
       }
-      if (NON_AUTHORING_REFLOG_RE.test(subject)) {
+      steps.push({ hash, subject });
+    }
+    for (let i = 0; i < steps.length; i++) {
+      const { hash, subject } = steps[i];
+      if (REBASE_REFLOG_RE.test(subject)) {
+        let blockEnd = i;
+        let lastRebaseIdx = i;
+        const pickHashes = [];
+        let startHash = '';
+        while (blockEnd < steps.length && REBASE_REFLOG_RE.test(steps[blockEnd].subject)) {
+          const entry = steps[blockEnd];
+          lastRebaseIdx = blockEnd;
+          if (REBASE_PICK_RE.test(entry.subject)) pickHashes.push(entry.hash);
+          if (REBASE_START_RE.test(entry.subject)) {
+            startHash = entry.hash;
+            break;
+          }
+          blockEnd++;
+        }
+        const authoredBefore = countPriorAuthoredCommits(steps, lastRebaseIdx);
+        if (authoredBefore === 0) {
+          return { diffBase: hash, headJumped: true };
+        }
+        if (pickHashes.length > authoredBefore) {
+          return { diffBase: pickHashes[authoredBefore], headJumped: true };
+        }
+        if (startHash) {
+          return { diffBase: startHash, headJumped: true };
+        }
+        i = lastRebaseIdx;
+        continue;
+      }
+      if (NON_REBASE_JUMP_RE.test(subject)) {
         return { diffBase: hash, headJumped: true };
       }
     }
