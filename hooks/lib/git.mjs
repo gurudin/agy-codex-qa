@@ -97,9 +97,8 @@ export function findGitRepos(workspacePaths = []) {
 
 const REBASE_REFLOG_RE = /^(?:rebase\b|pull\b[^:]*--rebase\b|pull\b[^:]*\((?:start|pick|reword|edit|squash|fixup|continue|finish)\):)/i;
 const REBASE_START_RE = /\(start\):/i;
-const REBASE_PICK_RE = /\((?:pick|reword|edit|squash|fixup|continue)\):/i;
+const REBASE_FINISH_RE = /\(finish\):/i;
 const NON_REBASE_JUMP_RE = /^(?:checkout:|reset:|clone:|pull\b|merge\b[^:]*:\s*Fast-forward|cherry-pick:|revert:)/i;
-const AUTHORED_COMMIT_RE = /^commit(?:\s|\(|:)/i;
 
 export function headCommit(root) {
   const out = tryGit(root, ['rev-parse', '--verify', '-q', 'HEAD']);
@@ -116,24 +115,37 @@ function isAncestor(root, older, newer) {
   return tryGit(root, ['merge-base', '--is-ancestor', older, newer]) !== null;
 }
 
-function countPriorAuthoredCommits(steps, startIdx) {
-  let count = 0;
-  for (let j = startIdx + 1; j < steps.length; j++) {
-    const subj = steps[j].subject;
-    if (REBASE_REFLOG_RE.test(subj) || NON_REBASE_JUMP_RE.test(subj)) break;
-    if (AUTHORED_COMMIT_RE.test(subj)) count++;
-  }
-  return count;
+/**
+ * Compute where `anchor` lands after a rebase block that moved HEAD from
+ * `preRebaseHead` onto `startHash`, finishing at `landedHash`.
+ * Uses Git's own patch-equivalence (`git cherry`) on the commits at or before
+ * `anchor` so amended, squashed, dropped, or repeatedly rebased current-turn
+ * commits stay accurately separated from older unpushed and upstream commits.
+ */
+function advanceAnchorAcrossRebase(root, anchor, preRebaseHead, startHash, landedHash) {
+  if (!preRebaseHead || preRebaseHead === anchor) return landedHash;
+  if (!startHash || startHash === landedHash) return landedHash;
+
+  const cherryOut = tryGit(root, ['cherry', startHash, anchor]);
+  const replayedOut = tryGit(root, ['rev-list', '--reverse', `${startHash}..${landedHash}`]);
+  if (cherryOut === null || replayedOut === null) return startHash;
+
+  const olderReplayed = cherryOut
+    .split('\n')
+    .filter((line) => line.startsWith('+ '))
+    .length;
+  if (olderReplayed === 0) return startHash;
+
+  const replayed = replayedOut.trim().split('\n').filter(Boolean);
+  if (!replayed.length) return landedHash;
+  return replayed[Math.min(olderReplayed - 1, replayed.length - 1)];
 }
 
 /**
- * Determine the effective base commit to diff against.
- * If HEAD moved due to a non-authoring git operation (branch switch/checkout,
- * reset, fast-forward pull/merge, or an external-only rebase), anchor the diff
- * at the landed commit so unrelated history is excluded. If the developer
- * authored and committed code in this turn before rebasing, anchor at the
- * upstream rebase base (or the replayed commit just before this turn's commits)
- * so this turn's changes are retained while upstream files are excluded.
+ * Determine the effective base commit to diff against by advancing an anchor
+ * chronologically from `baseHead` to `HEAD` across reflog operations.
+ * Non-authoring jumps advance the anchor; authored commits stay above it;
+ * rebases map the anchor onto the replayed boundary via Git's commit graph.
  */
 function effectiveDiffBase(root, baseHead, baseBranch = '') {
   if (!baseHead) return { diffBase: '', headJumped: false };
@@ -156,41 +168,53 @@ function effectiveDiffBase(root, baseHead, baseBranch = '') {
       }
       steps.push({ hash, subject });
     }
-    for (let i = 0; i < steps.length; i++) {
-      const { hash, subject } = steps[i];
-      if (REBASE_REFLOG_RE.test(subject)) {
-        let blockEnd = i;
-        let lastRebaseIdx = i;
-        const pickHashes = [];
-        let startHash = '';
-        while (blockEnd < steps.length && REBASE_REFLOG_RE.test(steps[blockEnd].subject)) {
-          const entry = steps[blockEnd];
-          lastRebaseIdx = blockEnd;
-          if (REBASE_PICK_RE.test(entry.subject)) pickHashes.push(entry.hash);
-          if (REBASE_START_RE.test(entry.subject)) {
-            startHash = entry.hash;
-            break;
+
+    if (foundBase) {
+      const chrono = steps.reverse();
+      let anchor = baseHead;
+      let prevHash = baseHead;
+      let headJumped = false;
+
+      for (let i = 0; i < chrono.length; i++) {
+        const { hash, subject } = chrono[i];
+        if (REBASE_REFLOG_RE.test(subject)) {
+          const preRebaseHead = prevHash;
+          let startHash = '';
+          let landedHash = hash;
+          let j = i;
+          while (j < chrono.length && REBASE_REFLOG_RE.test(chrono[j].subject)) {
+            if (j > i && REBASE_START_RE.test(chrono[j].subject)) break;
+            if (!startHash && REBASE_START_RE.test(chrono[j].subject)) {
+              startHash = chrono[j].hash;
+            }
+            landedHash = chrono[j].hash;
+            const isFinish = REBASE_FINISH_RE.test(chrono[j].subject);
+            j++;
+            if (isFinish) break;
           }
-          blockEnd++;
+          anchor = advanceAnchorAcrossRebase(root, anchor, preRebaseHead, startHash, landedHash);
+          prevHash = landedHash;
+          headJumped = true;
+          i = j - 1;
+          continue;
         }
-        const authoredBefore = countPriorAuthoredCommits(steps, lastRebaseIdx);
-        if (authoredBefore === 0) {
-          return { diffBase: hash, headJumped: true };
+        if (NON_REBASE_JUMP_RE.test(subject)) {
+          anchor = hash;
+          prevHash = hash;
+          headJumped = true;
+          continue;
         }
-        if (pickHashes.length > authoredBefore) {
-          return { diffBase: pickHashes[authoredBefore], headJumped: true };
-        }
-        if (startHash) {
-          return { diffBase: startHash, headJumped: true };
-        }
-        i = lastRebaseIdx;
-        continue;
+        prevHash = hash;
       }
-      if (NON_REBASE_JUMP_RE.test(subject)) {
+      return { diffBase: anchor, headJumped };
+    }
+
+    // baseHead fell off the 50-entry reflog window: inspect newest jump if any.
+    for (const { hash, subject } of steps) {
+      if (NON_REBASE_JUMP_RE.test(subject) || REBASE_REFLOG_RE.test(subject)) {
         return { diffBase: hash, headJumped: true };
       }
     }
-    if (foundBase) return { diffBase: baseHead, headJumped: false };
   }
 
   const nowBranch = currentBranch(root);
