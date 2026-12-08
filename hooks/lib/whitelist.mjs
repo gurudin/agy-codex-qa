@@ -18,6 +18,32 @@ export const DOC_PATTERNS = [
   'CHANGELOG*'
 ];
 
+export const NON_BUSINESS_PATTERNS = [
+  ...DOC_PATTERNS,
+  '.gitignore',
+  '.gitattributes',
+  '.gitmodules',
+  '.editorconfig',
+  '.DS_Store',
+  '.vscode/**',
+  '.idea/**',
+  'package-lock.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'Podfile.lock',
+  'Cargo.lock',
+  'poetry.lock',
+  'uv.lock',
+  'composer.lock',
+  'Gemfile.lock',
+  'flake.lock',
+  '*.apk',
+  '*.aab',
+  '*.ipa',
+  '*.log',
+  '*.map'
+];
+
 const cache = new Map();
 
 /**
@@ -79,6 +105,10 @@ export function isDocFile(relPath) {
   return matchesAny(relPath, DOC_PATTERNS);
 }
 
+export function isNonBusinessFile(relPath) {
+  return matchesAny(relPath, NON_BUSINESS_PATTERNS);
+}
+
 export function isBusinessFile(relPath, testPatterns) {
-  return !isTestFile(relPath, testPatterns) && !isDocFile(relPath);
+  return !isTestFile(relPath, testPatterns) && !isNonBusinessFile(relPath);
 }

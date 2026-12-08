@@ -95,7 +95,7 @@ export function findGitRepos(workspacePaths = []) {
   return repos.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-const NON_AUTHORING_REFLOG_RE = /^(?:checkout:|reset:|clone:|pull\b[^:]*:\s*Fast-forward|merge\b[^:]*:\s*Fast-forward)/i;
+const NON_AUTHORING_REFLOG_RE = /^(?:checkout:|reset:|clone:|rebase\b|pull\b|merge\b[^:]*:\s*Fast-forward|cherry-pick:|revert:)/i;
 
 export function headCommit(root) {
   const out = tryGit(root, ['rev-parse', '--verify', '-q', 'HEAD']);

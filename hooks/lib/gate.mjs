@@ -15,7 +15,7 @@ import {
   TERMINAL, inputHash, loadBaseline, loadTask, saveBaseline, saveTask
 } from './state.mjs';
 import {
-  extractDisputes, hasHandoffNotice, isAskingUser, isFinalPlannerEntry, lastPlannerResponse, lastSubstantivePlannerResponse, lineCount, readTranscript, userInputs
+  extractDisputes, hasExplicitSkipRequest, hasHandoffNotice, isAskingUser, isFinalPlannerEntry, lastPlannerResponse, lastSubstantivePlannerResponse, lineCount, readTranscript, turnActivity, userInputs
 } from './transcript.mjs';
 import { log, oneLine } from './util.mjs';
 import { isTestFile } from './whitelist.mjs';
@@ -147,6 +147,9 @@ export async function runStopGate(input) {
   if (!userText && !userInputs(entries).length) {
     return skip('subagent or empty user turn', { project: project.id, conv });
   }
+  if (hasExplicitSkipRequest(userText)) {
+    return skip('explicit user skip request', { project: project.id });
+  }
   const hash = inputHash(userText);
   const patterns = cfg.testFilePatterns;
   const latestResp = lastPlannerResponse(entries);
@@ -160,7 +163,16 @@ export async function runStopGate(input) {
     return skip('agent is asking the user');
   }
 
-  if (!task || TERMINAL.has(task.status)) {
+  const isActiveSameTurnTask = Boolean(task && !TERMINAL.has(task.status) && task.inputHash === hash);
+  if (!isActiveSameTurnTask) {
+    const activity = turnActivity(entries, {
+      workspaces: input.workspacePaths || [],
+      testPatterns: patterns,
+      cwd: input.cwd || ''
+    });
+    if (activity.isPureNonAuthoringTurn) {
+      return skip('non-authoring turn (git/build/read-only)', { project: project.id });
+    }
     const baseline = loadBaseline(project.id, conv);
     const base = baseline && baseline.inputHash === hash
       ? baseline
@@ -171,10 +183,6 @@ export async function runStopGate(input) {
     const codexRoot = singleChangedRepo ? singleChangedRepo.root : root;
     const codexRepo = singleChangedRepo ? singleChangedRepo.name : '';
     task = newTask({ conv, hash, userText, base, cfg, prev: task, codexRoot, codexRepo });
-  } else if (task.inputHash !== hash && userText) {
-    // The user replied while a fix was in progress: same task, extra requirement.
-    task.requirements.push(userText);
-    task.inputHash = hash;
   }
 
   return runRound({ task, project, root, repos, cfg, patterns, entries, lastResp });
@@ -376,7 +384,7 @@ export function runBaseline(input) {
       capturedAt: new Date().toISOString()
     });
     log('baseline', 'captured', { project: ctx.project.id, conv, repos: ctx.repos.map((r) => r.name) });
-    if (userText) {
+    if (userText && !hasExplicitSkipRequest(userText)) {
       return {
         injectSteps: [
           {
@@ -401,6 +409,7 @@ export function runPostInvocationNotice(input) {
   const entries = readTranscript(input.transcriptPath);
   const userText = String(input.lastUserInput || '').trim();
   if (!userText && !userInputs(entries).length) return {};
+  if (hasExplicitSkipRequest(userText)) return {};
   const finalEntry = isFinalPlannerEntry(entries);
   if (!finalEntry) return {};
 
@@ -411,11 +420,17 @@ export function runPostInvocationNotice(input) {
   if (task && TERMINAL.has(task.status) && task.inputHash === hash) return {};
   if (cfg.skipWhenAskingUser && isAskingUser(finalEntry.step)) return {};
 
-  const isFirstRound = !task || TERMINAL.has(task.status);
+  const isFirstRound = !task || TERMINAL.has(task.status) || task.inputHash !== hash;
   let nextRound = 1;
   let maxRounds = cfg.maxRounds || 2;
   let baseline = null;
   if (isFirstRound) {
+    const activity = turnActivity(entries, {
+      workspaces: input.workspacePaths || [],
+      testPatterns: cfg.testFilePatterns,
+      cwd: input.cwd || ''
+    });
+    if (activity.isPureNonAuthoringTurn) return {};
     baseline = loadBaseline(project.id, conv);
     const base = baseline && baseline.inputHash === hash
       ? baseline
