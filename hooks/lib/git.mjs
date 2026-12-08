@@ -95,9 +95,60 @@ export function findGitRepos(workspacePaths = []) {
   return repos.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+const NON_AUTHORING_REFLOG_RE = /^(?:checkout:|reset:|clone:|pull\b[^:]*:\s*Fast-forward|merge\b[^:]*:\s*Fast-forward)/i;
+
 export function headCommit(root) {
   const out = tryGit(root, ['rev-parse', '--verify', '-q', 'HEAD']);
   return out ? out.trim() : '';
+}
+
+function currentBranch(root) {
+  const out = tryGit(root, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  return out ? out.trim() : '';
+}
+
+function isAncestor(root, older, newer) {
+  if (!older || !newer) return false;
+  return tryGit(root, ['merge-base', '--is-ancestor', older, newer]) !== null;
+}
+
+/**
+ * Determine the effective base commit to diff against.
+ * If HEAD moved due to a non-authoring git operation (branch switch/checkout,
+ * reset, or fast-forward pull/merge), anchor the diff at the commit landed on
+ * by the latest such operation so historical branch differences are not treated
+ * as business code authored in this turn.
+ */
+function effectiveDiffBase(root, baseHead, baseBranch = '') {
+  if (!baseHead) return { diffBase: '', headJumped: false };
+  const nowHead = headCommit(root);
+  if (!nowHead || nowHead === baseHead) return { diffBase: baseHead, headJumped: false };
+
+  const raw = tryGit(root, ['reflog', '-n', '50', '--format=%H%x09%gs', 'HEAD']);
+  if (raw) {
+    const lines = raw.trim().split('\n').filter(Boolean);
+    let foundBase = false;
+    for (const line of lines) {
+      const tab = line.indexOf('\t');
+      if (tab < 0) continue;
+      const hash = line.slice(0, tab).trim();
+      const subject = line.slice(tab + 1).trim();
+      if (hash === baseHead) {
+        foundBase = true;
+        break;
+      }
+      if (NON_AUTHORING_REFLOG_RE.test(subject)) {
+        return { diffBase: hash, headJumped: true };
+      }
+    }
+    if (foundBase) return { diffBase: baseHead, headJumped: false };
+  }
+
+  const nowBranch = currentBranch(root);
+  if ((baseBranch && nowBranch && baseBranch !== nowBranch) || !isAncestor(root, baseHead, nowHead)) {
+    return { diffBase: nowHead, headJumped: true };
+  }
+  return { diffBase: baseHead, headJumped: false };
 }
 
 /** Paths that differ between `base` and the working tree, plus untracked files. */
@@ -152,21 +203,26 @@ export function readBlob(root, sha) {
 /** Business files that are dirty right now (used as the per-turn baseline). */
 export function captureBaseline(root, testPatterns) {
   const head = headCommit(root);
+  const branch = currentBranch(root);
   const paths = changedPaths(root, head).filter((p) => isBusinessFile(p, testPatterns));
-  return { baseHead: head, dirty: hashPaths(root, paths, true) };
+  return { baseHead: head, baseBranch: branch, dirty: hashPaths(root, paths, true) };
 }
 
 /** Business files whose content changed since the baseline. */
-export function businessChanges(root, baseHead, baseDirty = {}, testPatterns = []) {
+export function businessChanges(root, baseHead, baseDirty = {}, testPatterns = [], baseBranch = '') {
   const dirty = baseDirty || {};
-  const paths = [...new Set([...changedPaths(root, baseHead), ...Object.keys(dirty)])]
-    .filter((p) => isBusinessFile(p, testPatterns));
+  const { diffBase, headJumped } = effectiveDiffBase(root, baseHead, baseBranch);
+  const rawPaths = headJumped
+    ? changedPaths(root, diffBase)
+    : [...new Set([...changedPaths(root, diffBase), ...Object.keys(dirty)])];
+  const paths = rawPaths.filter((p) => isBusinessFile(p, testPatterns));
   const now = hashPaths(root, paths, false);
-  const baseBlobs = blobsAt(root, baseHead, paths.filter((p) => !(p in dirty)));
+  const baseBlobs = blobsAt(root, diffBase, paths.filter((p) => headJumped || !(p in dirty)));
   const changed = [];
   for (const p of paths) {
-    const original = p in dirty ? dirty[p] : (baseBlobs[p] || null);
     const current = now[p] ?? null;
+    if (headJumped && p in dirty && dirty[p] === current) continue;
+    const original = !headJumped && p in dirty ? dirty[p] : (baseBlobs[p] || null);
     if (original === current) continue;
     changed.push({
       path: p,
@@ -177,12 +233,13 @@ export function businessChanges(root, baseHead, baseDirty = {}, testPatterns = [
   return changed.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-export function diffText(root, baseHead, changes) {
+export function diffText(root, baseHead, changes, baseBranch = '') {
+  const { diffBase } = effectiveDiffBase(root, baseHead, baseBranch);
   const tracked = changes.filter((c) => c.status !== 'added').map((c) => c.path);
   const added = changes.filter((c) => c.status === 'added').map((c) => c.path);
   let text = '';
   if (tracked.length) {
-    text += tryGit(root, ['diff', '--no-color', '--no-renames', treeish(baseHead), '--', ...tracked]) || '';
+    text += tryGit(root, ['diff', '--no-color', '--no-renames', treeish(diffBase), '--', ...tracked]) || '';
   }
   if (added.length) {
     text += `\n# 新增文件（请直接阅读）：\n${added.map((p) => `+ ${p}`).join('\n')}\n`;

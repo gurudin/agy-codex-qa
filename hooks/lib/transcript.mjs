@@ -5,6 +5,9 @@ const WAIT_MARKER_RE = /\[QA:WAIT_USER\]/i;
 const DISPUTE_RE = /\[QA:DISPUTE\s+([A-Za-z0-9_-]+)\]\s*([^\n]+)/gi;
 const QUESTION_HINT_RE = /(请确认|确认一下|你选|选哪|哪个方案|哪种|要不要|是否需要|是否要|你更倾向|你希望|可以吗|行吗|好吗|告诉我|which option|should i|would you like|do you want|please confirm|let me know)/i;
 export const HANDOFF_LINK_MARKER = 'sidecar://agy-codex-qa/codex_qa/';
+const HANDOFF_LINK_RE = /\[[^\]\n]+\]\(sidecar:\/\/agy-codex-qa\/codex_qa\/\)/;
+const HANDOFF_PHRASE_RE = /(?:已(?:再次)?移交给|移交给)\s*\*?\*?Codex\*?\*?\s*(?:做|进行)?(?:验收|复验)/i;
+const PURE_HANDOFF_LINE_RE = /^(?:>\s*|[-*]\s*)?⏳?\s*(?:(?:开发功能|问题修复|修复)已完成[，,]\s*)?(?:已(?:再次)?移交给|移交给)\s*\*?\*?Codex\*?\*?\s*(?:做|进行)?(?:验收|复验)(?:[（(][^）)\n]{1,120}[）)])?\s*[，,·]\s*\[[^\]\n]+\]\(sidecar:\/\/agy-codex-qa\/codex_qa\/\)\s*[。.]?$/;
 
 /** Read the agent transcript (JSONL) into an array of { line, step }. */
 export function readTranscript(path) {
@@ -71,30 +74,47 @@ export function lastPlannerResponse(entries) {
   return lastPlannerEntry(entries)?.step || null;
 }
 
+function isHandoffNoticeLine(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed) return false;
+  return HANDOFF_LINK_RE.test(trimmed) && HANDOFF_PHRASE_RE.test(trimmed);
+}
+
 export function hasHandoffNotice(text) {
-  return String(text || '').includes(HANDOFF_LINK_MARKER);
+  return String(text || '').split('\n').some(isHandoffNoticeLine);
 }
 
 function isPureHandoffEcho(step) {
-  const text = String(step?.content || '').trim();
-  if (!text || !hasHandoffNotice(text)) return false;
-  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l && l !== '---');
-  return lines.length <= 2 && text.length <= 260;
+  if (!step || hasToolCalls(step) || isAskingUser(step)) return false;
+  const text = String(step.content || '').trim();
+  if (!text) return false;
+  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l && !/^[-*_]{3,}$/.test(l));
+  return lines.length === 1 && PURE_HANDOFF_LINE_RE.test(lines[0]);
 }
 
 /**
- * Return the newest substantive planner response, skipping a 1-line forced
- * handoff echo so Codex still receives Gemini's actual summary.
+ * Return the newest substantive planner response in the current user turn,
+ * skipping only a standalone 1-line forced handoff echo so Codex still receives
+ * Gemini's actual summary without crossing earlier turn boundaries.
  */
 export function lastSubstantivePlannerResponse(entries) {
-  const list = plannerResponses(entries);
+  let lastUserLine = 0;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].step?.type === 'USER_INPUT') {
+      lastUserLine = entries[i].line;
+      break;
+    }
+  }
+  const list = plannerResponses(entries, lastUserLine);
+  let fallback = null;
   for (let i = list.length - 1; i >= 0; i--) {
     const step = list[i].step;
     if (!String(step.content || '').trim()) continue;
-    if (isPureHandoffEcho(step) && i > 0) continue;
+    if (!fallback) fallback = step;
+    if (isPureHandoffEcho(step)) continue;
     return step;
   }
-  return lastPlannerResponse(entries);
+  return fallback || lastPlannerResponse(entries);
 }
 
 /** All user inputs in the transcript (newest last). */
@@ -104,6 +124,34 @@ export function userInputs(entries) {
     .map((e) => String(e.step.content || ''));
 }
 
+const TRAILING_FEEDBACK_RE = /\n*(?:^|\n)(?:#{1,4}\s*|\*\*)?(?:AGY-CODEX-QA\s*反馈|Git\s*提交与推送反馈)(?:\*\*)?[ \t]*(?:\n[ \t]*(?:[*+-][^\n]*)?)*$/i;
+
+function stripCodeSpans(text) {
+  return String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]+`/g, ' ');
+}
+
+function stripTrailingStatusBlocks(text) {
+  let body = String(text || '').trim();
+  while (body) {
+    const next = body.replace(TRAILING_FEEDBACK_RE, '').trim();
+    if (next !== body) {
+      body = next;
+      continue;
+    }
+    const lines = body.split('\n');
+    const last = lines[lines.length - 1].trim();
+    if (isHandoffNoticeLine(last) || /^[-*_]{3,}$/.test(last)) {
+      lines.pop();
+      body = lines.join('\n').trim();
+      continue;
+    }
+    break;
+  }
+  return body;
+}
+
 /**
  * Heuristic: is the agent's final message a question to the user (half-finished
  * work waiting for confirmation)? Explicit marker > ask tool > text heuristic.
@@ -111,9 +159,9 @@ export function userInputs(entries) {
 export function isAskingUser(step) {
   if (!step) return false;
   const text = String(step.content || '');
-  if (WAIT_MARKER_RE.test(text)) return true;
+  if (WAIT_MARKER_RE.test(stripCodeSpans(text))) return true;
   if (toolCallsOf(step).some((tc) => ASK_TOOL_RE.test(String(tc.name || '')))) return true;
-  const tail = text.trim().slice(-400);
+  const tail = stripTrailingStatusBlocks(text).slice(-400);
   if (!tail) return false;
   const endsWithQuestion = /[?？]\s*(\*\*)?\s*$/.test(tail) || /[?？][^\n]{0,40}$/.test(tail);
   return endsWithQuestion && QUESTION_HINT_RE.test(tail);

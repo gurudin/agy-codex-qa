@@ -15,7 +15,7 @@ import {
   TERMINAL, inputHash, loadBaseline, loadTask, saveBaseline, saveTask
 } from './state.mjs';
 import {
-  extractDisputes, hasHandoffNotice, isAskingUser, isFinalPlannerEntry, lastSubstantivePlannerResponse, lineCount, readTranscript, userInputs
+  extractDisputes, hasHandoffNotice, isAskingUser, isFinalPlannerEntry, lastPlannerResponse, lastSubstantivePlannerResponse, lineCount, readTranscript, userInputs
 } from './transcript.mjs';
 import { log, oneLine } from './util.mjs';
 import { isTestFile } from './whitelist.mjs';
@@ -73,10 +73,10 @@ function workspaceChanges(repos, baseRepos, fallbackBaseHead, fallbackBaseDirty,
   const all = [];
   for (const r of repos) {
     const rb = baseRepos?.[r.name]
-      || (r.name === '.' ? { baseHead: fallbackBaseHead || '', dirty: fallbackBaseDirty || {} } : { baseHead: headCommit(r.root), dirty: {} });
-    const list = businessChanges(r.root, rb.baseHead, rb.dirty, patterns);
+      || (r.name === '.' ? { baseHead: fallbackBaseHead || '', baseBranch: '', dirty: fallbackBaseDirty || {} } : { baseHead: headCommit(r.root), baseBranch: '', dirty: {} });
+    const list = businessChanges(r.root, rb.baseHead, rb.dirty, patterns, rb.baseBranch || '');
     if (list.length) {
-      byRepo.push({ repo: r, baseHead: rb.baseHead, changes: list });
+      byRepo.push({ repo: r, baseHead: rb.baseHead, baseBranch: rb.baseBranch || '', changes: list });
       for (const c of list) {
         all.push({
           ...c,
@@ -149,13 +149,14 @@ export async function runStopGate(input) {
   }
   const hash = inputHash(userText);
   const patterns = cfg.testFilePatterns;
+  const latestResp = lastPlannerResponse(entries);
   const lastResp = lastSubstantivePlannerResponse(entries);
 
   let task = loadTask(project.id, conv);
   if (task && TERMINAL.has(task.status) && task.inputHash === hash) {
     return skip(`task ${task.taskId} already ${task.status}`);
   }
-  if (cfg.skipWhenAskingUser && isAskingUser(lastResp)) {
+  if (cfg.skipWhenAskingUser && (isAskingUser(latestResp) || isAskingUser(lastResp))) {
     return skip('agent is asking the user');
   }
 
@@ -195,9 +196,9 @@ async function runRound({ task, project, root, repos, cfg, patterns, entries, la
     : (repos.length === 1 && repos[0].name === '.' ? task.baseHead : '');
 
   const promptDiff = singleScoped
-    ? diffText(byRepo[0].repo.root, byRepo[0].baseHead, byRepo[0].changes)
-    : byRepo.map(({ repo, baseHead, changes: list }) => {
-      const text = diffText(repo.root, baseHead, list);
+    ? diffText(byRepo[0].repo.root, byRepo[0].baseHead, byRepo[0].changes, byRepo[0].baseBranch)
+    : byRepo.map(({ repo, baseHead, baseBranch, changes: list }) => {
+      const text = diffText(repo.root, baseHead, list, baseBranch);
       return repo.name === '.' ? text : `# Sub-repository: ${repo.name}\n${text}`;
     }).join('\n\n');
 
